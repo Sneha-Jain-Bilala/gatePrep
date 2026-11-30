@@ -17,6 +17,9 @@ final _rootNavigatorKey = GlobalKey<NavigatorState>();
 
 /// GoRouter provider synchronized with authentication state.
 final routerProvider = Provider<GoRouter>((ref) {
+  final isInitializing = ref.watch(
+    authProvider.select((state) => state.isInitializing),
+  );
   final isAuthenticated = ref.watch(
     authProvider.select((state) => state.isAuthenticated),
   );
@@ -25,16 +28,26 @@ final routerProvider = Provider<GoRouter>((ref) {
     navigatorKey: _rootNavigatorKey,
     initialLocation: '/home',
     redirect: (context, state) {
-      final loggingIn = state.matchedLocation == '/auth';
-      if (!isAuthenticated && !loggingIn) {
-        return '/auth';
+      final location = state.matchedLocation;
+      if (isInitializing) {
+        return location == '/splash' ? null : '/splash';
       }
-      if (isAuthenticated && loggingIn) {
+      final loggingIn = location == '/auth';
+      if (!isAuthenticated) {
+        return loggingIn ? null : '/auth';
+      }
+      if (loggingIn || location == '/splash') {
         return '/home';
       }
       return null;
     },
     routes: [
+      GoRoute(
+        path: '/splash',
+        builder: (context, state) => const Scaffold(
+          body: Center(child: CircularProgressIndicator()),
+        ),
+      ),
       GoRoute(
         path: '/auth',
         builder: (context, state) => const AuthScreen(),

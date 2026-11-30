@@ -24,10 +24,19 @@ class PaperDetailScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final papers = ref.watch(papersProvider);
-    final paper = papers.firstWhere(
-      (p) => p.id == paperId,
-      orElse: () => papers.first,
-    );
+    final paperIndex = papers.indexWhere((p) => p.id == paperId);
+    if (paperIndex == -1) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Paper Details')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text('Paper not found or still loading from Appwrite.'),
+          ),
+        ),
+      );
+    }
+    final paper = papers[paperIndex];
     final paperQuestions = ref
         .watch(questionsProvider)
         .where((q) => q.paperId == paper.id)
@@ -203,11 +212,20 @@ class PaperDetailScreen extends ConsumerWidget {
         actions: [
           if (paper.status == PaperProcessingStatus.needsReview)
             TextButton.icon(
-              onPressed: () {
-                ref.read(papersProvider.notifier).markPaperReviewed(paper.id);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Paper marked as reviewed')),
-                );
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                try {
+                  await ref
+                      .read(papersProvider.notifier)
+                      .markPaperReviewed(paper.id);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Paper marked as reviewed')),
+                  );
+                } catch (e) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text(e.toString())),
+                  );
+                }
               },
               icon: const Icon(Icons.check_rounded, size: 18),
               label: const Text('Mark Done'),
@@ -401,24 +419,32 @@ class PaperDetailScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 16),
                     FilledButton(
-                      onPressed: () {
-                        ref
-                            .read(questionsProvider.notifier)
-                            .updateQuestionReview(
-                              questionId: question.id,
-                              subjectId: selectedSubjectId,
-                              topic: selectedTopic,
-                              subtopic: selectedSubtopic,
-                              marks: selectedMarks,
-                              questionType: selectedType,
-                              verificationStatus: selectedVerification,
-                            );
-                        Navigator.of(sheetContext).pop();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Question classification updated'),
-                          ),
-                        );
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final navigator = Navigator.of(sheetContext);
+                        try {
+                          await ref
+                              .read(questionsProvider.notifier)
+                              .updateQuestionReview(
+                                questionId: question.id,
+                                subjectId: selectedSubjectId,
+                                topic: selectedTopic,
+                                subtopic: selectedSubtopic,
+                                marks: selectedMarks,
+                                questionType: selectedType,
+                                verificationStatus: selectedVerification,
+                              );
+                          navigator.pop();
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text('Question classification updated'),
+                            ),
+                          );
+                        } catch (e) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text(e.toString())),
+                          );
+                        }
                       },
                       child: const Text('Save Corrections'),
                     ),

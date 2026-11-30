@@ -106,18 +106,27 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
       enteredNatValue: natValue,
     );
 
-    ref.read(attemptsProvider.notifier).recordAttempt(
-          questionId: question.id,
-          selectedAnswerDisplay: answerDisplay,
-          isCorrect: result,
-        );
-
     final autoExpand = ref.read(authProvider).user?.autoExpandExplanation ?? true;
 
     setState(() {
       _hasSubmitted = true;
       _evaluationResult = result;
       _showExplanation = autoExpand;
+    });
+
+    ref
+        .read(attemptsProvider.notifier)
+        .recordAttempt(
+          questionId: question.id,
+          selectedAnswerDisplay: answerDisplay,
+          isCorrect: result,
+        )
+        .catchError((Object e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save attempt: $e')),
+        );
+      }
     });
   }
 
@@ -137,6 +146,43 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
   @override
   Widget build(BuildContext context) {
     final questions = ref.watch(questionsProvider);
+    if (questions.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Practice Question')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.quiz_outlined,
+                  size: 44,
+                  color: AppTheme.inkMuted,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'No questions available yet',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Upload and process a GATE PYQ paper first to start practising.',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () => context.go('/papers'),
+                  child: const Text('Go to Papers'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     final bookmarks = ref.watch(bookmarksProvider);
     final markedForReview = ref.watch(markedForReviewProvider);
     final summary = ref.watch(analyticsSummaryProvider);

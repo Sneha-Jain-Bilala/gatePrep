@@ -29,11 +29,15 @@ class HomeDashboardScreen extends ConsumerWidget {
 
     final textTheme = Theme.of(context).textTheme;
 
-    final continueQuestion = questions.firstWhere(
-      (q) => !summary.latestAttemptByQuestion.containsKey(q.id),
-      orElse: () => questions.first,
-    );
-    final continueSubject = GateTaxonomy.byId(continueQuestion.subjectId);
+    final continueQuestion = questions.isEmpty
+        ? null
+        : questions.firstWhere(
+            (q) => !summary.latestAttemptByQuestion.containsKey(q.id),
+            orElse: () => questions.first,
+          );
+    final continueSubject = continueQuestion == null
+        ? null
+        : GateTaxonomy.byId(continueQuestion.subjectId);
 
     final snapshotCard = Container(
       padding: const EdgeInsets.all(18),
@@ -137,48 +141,82 @@ class HomeDashboardScreen extends ConsumerWidget {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: AppTheme.accentBorder, width: 1.5),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              StatusPill(
-                label: 'CONTINUE PRACTISING',
-                tone: PillTone.accent,
-                icon: Icons.play_arrow_rounded,
-              ),
-              StatusPill(
-                label: 'Next Unattempted',
-                tone: PillTone.info,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '${continueSubject.name} · ${continueQuestion.topic}',
-            style: textTheme.titleMedium,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Q.${continueQuestion.questionNumber} (${continueQuestion.paperTitle}) · ${continueQuestion.marks} ${continueQuestion.marks == 1 ? 'Mark' : 'Marks'} · ${continueQuestion.questionType.name.toUpperCase()}',
-            style: textTheme.bodySmall,
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.accentPurple,
-              ),
-              onPressed: () => context.push('/question/${continueQuestion.id}'),
-              icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-              label: const Text('Resume Practice'),
+      child: continueQuestion == null || continueSubject == null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const StatusPill(
+                  label: 'GET STARTED',
+                  tone: PillTone.accent,
+                  icon: Icons.upload_file_rounded,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Upload your first GATE PYQ paper',
+                  style: textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Add a question paper PDF and optional official answer key to build your personal practice bank.',
+                  style: textTheme.bodySmall,
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.accentPurple,
+                    ),
+                    onPressed: () => context.go('/papers'),
+                    icon: const Icon(Icons.upload_file_rounded, size: 18),
+                    label: const Text('Go to Papers'),
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    StatusPill(
+                      label: 'CONTINUE PRACTISING',
+                      tone: PillTone.accent,
+                      icon: Icons.play_arrow_rounded,
+                    ),
+                    StatusPill(
+                      label: 'Next Unattempted',
+                      tone: PillTone.info,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '${continueSubject.name} · ${continueQuestion.topic}',
+                  style: textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Q.${continueQuestion.questionNumber} (${continueQuestion.paperTitle}) · ${continueQuestion.marks} ${continueQuestion.marks == 1 ? 'Mark' : 'Marks'} · ${continueQuestion.questionType.name.toUpperCase()}',
+                  style: textTheme.bodySmall,
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.accentPurple,
+                    ),
+                    onPressed: () =>
+                        context.push('/question/${continueQuestion.id}'),
+                    icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                    label: const Text('Resume Practice'),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
     );
 
     final weakTopicsSection = Column(
@@ -268,7 +306,17 @@ class HomeDashboardScreen extends ConsumerWidget {
           onAction: () => context.go('/papers'),
         ),
         const SizedBox(height: 10),
-        ...papers.take(3).map((paper) {
+        if (papers.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Text(
+                'No papers uploaded yet. Upload a GATE PDF from the Papers tab to get started.',
+              ),
+            ),
+          )
+        else
+          ...papers.take(3).map((paper) {
           final (tone, icon) = _paperStatusStyle(paper.status);
           return Padding(
             padding: const EdgeInsets.only(bottom: 10),

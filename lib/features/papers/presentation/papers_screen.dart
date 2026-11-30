@@ -1,9 +1,13 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app/theme/app_theme.dart';
 import '../../../core/constants/gate_taxonomy.dart';
+import '../../../core/errors/app_exception.dart';
 import '../../../shared/models/uploaded_paper.dart';
 import '../../../shared/widgets/responsive_layout.dart';
 import '../../../shared/widgets/status_pill.dart';
@@ -32,20 +36,42 @@ class _PapersScreenState extends ConsumerState<PapersScreen> {
           required session,
           required questionPdfName,
           required questionPdfSizeMb,
+          Uint8List? questionPdfBytes,
+          String? questionPdfPath,
           String? answerKeyPdfName,
+          Uint8List? answerKeyPdfBytes,
+          String? answerKeyPdfPath,
+          void Function(double progress)? onProgress,
         }) {
-          ref.read(papersProvider.notifier).uploadPaper(
+          return ref.read(papersProvider.notifier).uploadPaper(
                 examName: examName,
                 branch: branch,
                 year: year,
                 session: session,
                 questionPdfName: questionPdfName,
                 questionPdfSizeMb: questionPdfSizeMb,
+                questionPdfBytes: questionPdfBytes,
+                questionPdfPath: questionPdfPath,
                 answerKeyPdfName: answerKeyPdfName,
+                answerKeyPdfBytes: answerKeyPdfBytes,
+                answerKeyPdfPath: answerKeyPdfPath,
+                onProgress: onProgress,
               );
         },
       ),
     );
+  }
+
+  Future<void> _retryJob(UploadedPaper paper) async {
+    try {
+      await ref.read(papersProvider.notifier).retryJob(paper.id);
+    } on AppException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    }
   }
 
   Future<void> _confirmDelete(UploadedPaper paper) async {
@@ -73,11 +99,19 @@ class _PapersScreenState extends ConsumerState<PapersScreen> {
     );
 
     if (confirmed == true) {
-      ref.read(papersProvider.notifier).deletePaper(paper.id);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Deleted ${paper.displayTitle}')),
-        );
+      try {
+        await ref.read(papersProvider.notifier).deletePaper(paper.id);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Deleted ${paper.displayTitle}')),
+          );
+        }
+      } on AppException catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.message)),
+          );
+        }
       }
     }
   }
@@ -234,9 +268,7 @@ class _PapersScreenState extends ConsumerState<PapersScreen> {
                               paper: paper,
                               onOpenDetail: () =>
                                   context.push('/papers/${paper.id}'),
-                              onRetry: () => ref
-                                  .read(papersProvider.notifier)
-                                  .retryJob(paper.id),
+                              onRetry: () => _retryJob(paper),
                               onDelete: () => _confirmDelete(paper),
                             ),
                           ),
@@ -262,9 +294,7 @@ class _PapersScreenState extends ConsumerState<PapersScreen> {
                                   stretchHeight: true,
                                   onOpenDetail: () =>
                                       context.push('/papers/${first.id}'),
-                                  onRetry: () => ref
-                                      .read(papersProvider.notifier)
-                                      .retryJob(first.id),
+                                  onRetry: () => _retryJob(first),
                                   onDelete: () => _confirmDelete(first),
                                 ),
                               ),
@@ -277,9 +307,7 @@ class _PapersScreenState extends ConsumerState<PapersScreen> {
                                         stretchHeight: true,
                                         onOpenDetail: () => context
                                             .push('/papers/${second.id}'),
-                                        onRetry: () => ref
-                                            .read(papersProvider.notifier)
-                                            .retryJob(second.id),
+                                        onRetry: () => _retryJob(second),
                                         onDelete: () => _confirmDelete(second),
                                       ),
                               ),
@@ -486,14 +514,19 @@ class _PaperCard extends StatelessWidget {
   }
 }
 
-typedef _UploadSubmitCallback = void Function({
+typedef _UploadSubmitCallback = Future<void> Function({
   required String examName,
   required String branch,
   required int year,
   required String session,
   required String questionPdfName,
   required double questionPdfSizeMb,
+  Uint8List? questionPdfBytes,
+  String? questionPdfPath,
   String? answerKeyPdfName,
+  Uint8List? answerKeyPdfBytes,
+  String? answerKeyPdfPath,
+  void Function(double progress)? onProgress,
 });
 
 class _UploadPaperSheet extends StatefulWidget {
@@ -509,10 +542,19 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
   final _sessionController = TextEditingController(text: 'Set 1');
   String _branch = GateTaxonomy.supportedBranches.first;
   int _year = 2025;
-  String? _questionPdfName = 'GATE_CSE_2025_Set1.pdf';
-  double _questionPdfSizeMb = 4.2;
+  String? _questionPdfName;
+  double _questionPdfSizeMb = 0;
+  Uint8List? _questionPdfBytes;
+  String? _questionPdfPath;
+
   String? _answerKeyPdfName;
+  double _answerKeyPdfSizeMb = 0;
+  Uint8List? _answerKeyPdfBytes;
+  String? _answerKeyPdfPath;
+
   String? _validationError;
+  bool _isUploading = false;
+  double _uploadProgress = 0;
 
   @override
   void dispose() {
@@ -520,23 +562,64 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
     super.dispose();
   }
 
-  void _pickSampleQuestionPdf() {
+  Future<void> _pickQuestionPdf() async {
+    final picked = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf'],
+    );
+    if (picked == null) return;
+    if (!picked.name.toLowerCase().endsWith('.pdf')) {
+      setState(() {
+        _validationError = 'Please select a valid .pdf file.';
+      });
+      return;
+    }
+    final bytes = await picked.readAsBytes();
+    final sizeBytes = await picked.length() ?? bytes.length;
+    if (!mounted) return;
     setState(() {
-      _questionPdfName = 'GATE_CSE_${_year}_QuestionPaper.pdf';
-      _questionPdfSizeMb = 4.5;
+      _questionPdfName = picked.name;
+      _questionPdfSizeMb = sizeBytes / (1024 * 1024);
+      _questionPdfBytes = bytes;
+      _questionPdfPath = picked.path;
       _validationError = null;
     });
   }
 
-  void _toggleAnswerKeyPdf() {
+  Future<void> _pickOrClearAnswerKeyPdf() async {
+    if (_answerKeyPdfName != null) {
+      setState(() {
+        _answerKeyPdfName = null;
+        _answerKeyPdfSizeMb = 0;
+        _answerKeyPdfBytes = null;
+        _answerKeyPdfPath = null;
+      });
+      return;
+    }
+    final picked = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf'],
+    );
+    if (picked == null) return;
+    if (!picked.name.toLowerCase().endsWith('.pdf')) {
+      setState(() {
+        _validationError = 'Answer key must be a valid .pdf file.';
+      });
+      return;
+    }
+    final bytes = await picked.readAsBytes();
+    final sizeBytes = await picked.length() ?? bytes.length;
+    if (!mounted) return;
     setState(() {
-      _answerKeyPdfName = _answerKeyPdfName == null
-          ? 'GATE_CSE_${_year}_OfficialKey.pdf'
-          : null;
+      _answerKeyPdfName = picked.name;
+      _answerKeyPdfSizeMb = sizeBytes / (1024 * 1024);
+      _answerKeyPdfBytes = bytes;
+      _answerKeyPdfPath = picked.path;
+      _validationError = null;
     });
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (_questionPdfName == null ||
         !_questionPdfName!.toLowerCase().endsWith('.pdf')) {
       setState(() {
@@ -546,21 +629,53 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
       return;
     }
 
-    widget.onSubmit(
-      examName: 'GATE CSE',
-      branch: _branch,
-      year: _year,
-      session: _sessionController.text.trim(),
-      questionPdfName: _questionPdfName!,
-      questionPdfSizeMb: _questionPdfSizeMb,
-      answerKeyPdfName: _answerKeyPdfName,
-    );
-    Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('PDF uploaded · Background extraction job started'),
-      ),
-    );
+    setState(() {
+      _isUploading = true;
+      _uploadProgress = 0;
+      _validationError = null;
+    });
+
+    try {
+      await widget.onSubmit(
+        examName: _branch,
+        branch: _branch,
+        year: _year,
+        session: _sessionController.text.trim(),
+        questionPdfName: _questionPdfName!,
+        questionPdfSizeMb: _questionPdfSizeMb,
+        questionPdfBytes: _questionPdfBytes,
+        questionPdfPath: _questionPdfPath,
+        answerKeyPdfName: _answerKeyPdfName,
+        answerKeyPdfBytes: _answerKeyPdfBytes,
+        answerKeyPdfPath: _answerKeyPdfPath,
+        onProgress: (p) {
+          if (mounted) {
+            setState(() => _uploadProgress = p.clamp(0.0, 1.0));
+          }
+        },
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('PDF uploaded to Appwrite Storage'),
+        ),
+      );
+    } on AppException catch (e) {
+      if (mounted) {
+        setState(() {
+          _isUploading = false;
+          _validationError = e.message;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isUploading = false;
+          _validationError = 'Upload failed. Please check your connection and retry.';
+        });
+      }
+    }
   }
 
   @override
@@ -598,11 +713,11 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
                 ),
                 subtitle: Text(
                   _questionPdfName != null
-                      ? '${_questionPdfSizeMb.toStringAsFixed(1)} MB · application/pdf validated'
+                      ? '${_questionPdfSizeMb.toStringAsFixed(2)} MB · application/pdf validated'
                       : 'Tap to pick PDF from device storage',
                 ),
                 trailing: TextButton(
-                  onPressed: _pickSampleQuestionPdf,
+                  onPressed: _isUploading ? null : _pickQuestionPdf,
                   child: Text(_questionPdfName == null ? 'Choose' : 'Change'),
                 ),
               ),
@@ -622,11 +737,11 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
                 ),
                 subtitle: Text(
                   _answerKeyPdfName != null
-                      ? '1.1 MB · Ready to match answers'
+                      ? '${_answerKeyPdfSizeMb.toStringAsFixed(2)} MB · Ready to match answers'
                       : 'Optional: tap to attach official key PDF',
                 ),
                 trailing: TextButton(
-                  onPressed: _toggleAnswerKeyPdf,
+                  onPressed: _isUploading ? null : _pickOrClearAnswerKeyPdf,
                   child: Text(_answerKeyPdfName == null ? 'Attach' : 'Remove'),
                 ),
               ),
@@ -648,9 +763,11 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
                           ),
                         )
                         .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _branch = v);
-                    },
+                    onChanged: _isUploading
+                        ? null
+                        : (v) {
+                            if (v != null) setState(() => _branch = v);
+                          },
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -664,9 +781,11 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
                           (y) => DropdownMenuItem(value: y, child: Text('$y')),
                         )
                         .toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _year = v);
-                    },
+                    onChanged: _isUploading
+                        ? null
+                        : (v) {
+                            if (v != null) setState(() => _year = v);
+                          },
                   ),
                 ),
               ],
@@ -674,11 +793,23 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
             const SizedBox(height: 12),
             TextField(
               controller: _sessionController,
+              enabled: !_isUploading,
               decoration: const InputDecoration(
                 labelText: 'Session / Paper Code (Optional)',
                 hintText: 'e.g. Set 1 or Shift 2',
               ),
             ),
+            if (_isUploading) ...[
+              const SizedBox(height: 14),
+              LinearProgressIndicator(
+                value: _uploadProgress > 0 ? _uploadProgress : null,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Uploading to Appwrite Storage (${(_uploadProgress * 100).round()}%)...',
+                style: textTheme.bodySmall,
+              ),
+            ],
             if (_validationError != null) ...[
               const SizedBox(height: 10),
               Text(
@@ -692,9 +823,11 @@ class _UploadPaperSheetState extends State<_UploadPaperSheet> {
             ],
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: _submit,
+              onPressed: _isUploading ? null : _submit,
               icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-              label: const Text('Start Upload & Extract'),
+              label: Text(
+                _isUploading ? 'Uploading...' : 'Start Upload & Extract',
+              ),
             ),
           ],
         ),

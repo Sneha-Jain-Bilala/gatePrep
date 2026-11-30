@@ -1,15 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../appwrite/auth_service.dart';
+import '../../../core/errors/app_exception.dart';
 import '../../../shared/models/app_user.dart';
 
 class AuthState {
   const AuthState({
     this.user,
+    this.isInitializing = false,
     this.isLoading = false,
     this.errorMessage,
   });
 
   final AppUser? user;
+  final bool isInitializing;
   final bool isLoading;
   final String? errorMessage;
 
@@ -18,12 +24,14 @@ class AuthState {
   AuthState copyWith({
     AppUser? user,
     bool clearUser = false,
+    bool? isInitializing,
     bool? isLoading,
     String? errorMessage,
     bool clearError = false,
   }) {
     return AuthState(
       user: clearUser ? null : (user ?? this.user),
+      isInitializing: isInitializing ?? this.isInitializing,
       isLoading: isLoading ?? this.isLoading,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
@@ -33,15 +41,33 @@ class AuthState {
 class AuthNotifier extends Notifier<AuthState> {
   @override
   AuthState build() {
-    return const AuthState(
-      user: AppUser(
-        userId: 'usr_rohan_cse_01',
-        displayName: 'Rohan Sharma',
-        email: 'rohan.sharma@gateprep.in',
-        targetBranch: 'GATE CSE',
-        targetExamYear: 2026,
-      ),
-    );
+    Future.microtask(_restoreSession);
+    return const AuthState(isInitializing: true);
+  }
+
+  AuthService get _authService => ref.read(authServiceProvider);
+
+  Future<void> _restoreSession() async {
+    try {
+      final user = await _authService.getCurrentUser();
+      state = state.copyWith(
+        user: user,
+        clearUser: user == null,
+        isInitializing: false,
+        clearError: true,
+      );
+    } on AppException catch (e) {
+      state = state.copyWith(
+        clearUser: true,
+        isInitializing: false,
+        errorMessage: e.message,
+      );
+    } catch (_) {
+      state = state.copyWith(
+        clearUser: true,
+        isInitializing: false,
+      );
+    }
   }
 
   Future<bool> signIn({
@@ -49,7 +75,6 @@ class AuthNotifier extends Notifier<AuthState> {
     required String password,
   }) async {
     state = state.copyWith(isLoading: true, clearError: true);
-    await Future<void>.delayed(const Duration(milliseconds: 350));
 
     final trimmedEmail = email.trim();
     if (!trimmedEmail.contains('@') || password.length < 6) {
@@ -61,24 +86,27 @@ class AuthNotifier extends Notifier<AuthState> {
       return false;
     }
 
-    final namePart = trimmedEmail.split('@').first.replaceAll('.', ' ');
-    final formattedName = namePart
-        .split(' ')
-        .where((part) => part.isNotEmpty)
-        .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
-        .join(' ');
-
-    state = state.copyWith(
-      isLoading: false,
-      clearError: true,
-      user: AppUser(
-        userId: 'usr_${trimmedEmail.hashCode.abs()}',
-        displayName: formattedName.isEmpty ? 'GATE Aspirant' : formattedName,
+    try {
+      final user = await _authService.signIn(
         email: trimmedEmail,
-        targetBranch: 'GATE CSE',
-      ),
-    );
-    return true;
+        password: password,
+      );
+      state = state.copyWith(
+        user: user,
+        isLoading: false,
+        clearError: true,
+      );
+      return true;
+    } on AppException catch (e) {
+      state = state.copyWith(isLoading: false, errorMessage: e.message);
+      return false;
+    } catch (_) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'Unable to sign in right now. Please try again.',
+      );
+      return false;
+    }
   }
 
   Future<bool> register({
@@ -88,53 +116,87 @@ class AuthNotifier extends Notifier<AuthState> {
     required String targetBranch,
   }) async {
     state = state.copyWith(isLoading: true, clearError: true);
-    await Future<void>.delayed(const Duration(milliseconds: 400));
 
     final trimmedEmail = email.trim();
     if (displayName.trim().isEmpty ||
         !trimmedEmail.contains('@') ||
-        password.length < 6) {
+        password.length < 8) {
       state = state.copyWith(
         isLoading: false,
         errorMessage:
-            'Please provide your name, a valid email, and a password (min 6 chars).',
+            'Please provide your name, a valid email, and a password (min 8 chars).',
       );
       return false;
     }
 
-    state = state.copyWith(
-      isLoading: false,
-      clearError: true,
-      user: AppUser(
-        userId: 'usr_${trimmedEmail.hashCode.abs()}',
-        displayName: displayName.trim(),
+    try {
+      final user = await _authService.register(
+        displayName: displayName,
         email: trimmedEmail,
+        password: password,
         targetBranch: targetBranch,
-      ),
-    );
-    return true;
+      );
+      state = state.copyWith(
+        user: user,
+        isLoading: false,
+        clearError: true,
+      );
+      return true;
+    } on AppException catch (e) {
+      state = state.copyWith(isLoading: false, errorMessage: e.message);
+      return false;
+    } catch (_) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'Unable to create account right now. Please try again.',
+      );
+      return false;
+    }
   }
 
-  void updateTargetBranch(String branch) {
-    final current = state.user;
-    if (current == null) return;
-    state = state.copyWith(user: current.copyWith(targetBranch: branch));
+  Future<void> sendPasswordRecovery(String email) async {
+    await _authService.sendPasswordRecovery(email: email);
   }
 
-  void toggleAutoExpandExplanation(bool value) {
+  Future<void> updateTargetBranch(String branch) async {
     final current = state.user;
     if (current == null) return;
-    state = state.copyWith(
-      user: current.copyWith(autoExpandExplanation: value),
-    );
+    final updated = current.copyWith(targetBranch: branch);
+    state = state.copyWith(user: updated);
+    try {
+      await _authService.updateProfile(updated);
+    } on AppException catch (e) {
+      state = state.copyWith(user: current, errorMessage: e.message);
+    }
+  }
+
+  Future<void> toggleAutoExpandExplanation(bool value) async {
+    final current = state.user;
+    if (current == null) return;
+    final updated = current.copyWith(autoExpandExplanation: value);
+    state = state.copyWith(user: updated);
+    try {
+      await _authService.updateProfile(updated);
+    } on AppException catch (e) {
+      state = state.copyWith(user: current, errorMessage: e.message);
+    }
   }
 
   void clearError() {
     state = state.copyWith(clearError: true);
   }
 
-  void logout() {
-    state = state.copyWith(clearUser: true, clearError: true);
+  Future<void> logout() async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      await _authService.logout();
+    } finally {
+      state = state.copyWith(
+        clearUser: true,
+        isLoading: false,
+        clearError: true,
+      );
+    }
   }
 }
 

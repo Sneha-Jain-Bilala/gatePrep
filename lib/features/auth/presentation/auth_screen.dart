@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/theme/app_theme.dart';
+import '../../../core/config/appwrite_config.dart';
 import '../../../core/constants/gate_taxonomy.dart';
+import '../../../core/errors/app_exception.dart';
 import '../../../shared/widgets/responsive_layout.dart';
 import '../../../shared/widgets/status_pill.dart';
 import '../data/auth_provider.dart';
@@ -19,10 +21,8 @@ class AuthScreen extends ConsumerStatefulWidget {
 class _AuthScreenState extends ConsumerState<AuthScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
-  final _emailController = TextEditingController(
-    text: 'rohan.sharma@gateprep.in',
-  );
-  final _passwordController = TextEditingController(text: 'gatecse2026');
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
 
   bool _isRegisterMode = false;
   bool _obscurePassword = true;
@@ -93,15 +93,26 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               ),
               const SizedBox(height: 16),
               FilledButton(
-                onPressed: () {
+                onPressed: () async {
+                  final targetEmail = resetEmailController.text.trim();
+                  final messenger = ScaffoldMessenger.of(context);
                   Navigator.of(sheetContext).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Recovery instructions sent to ${resetEmailController.text.trim().isEmpty ? 'your email' : resetEmailController.text.trim()}.',
+                  try {
+                    await ref
+                        .read(authProvider.notifier)
+                        .sendPasswordRecovery(targetEmail);
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Recovery instructions sent to $targetEmail.',
+                        ),
                       ),
-                    ),
-                  );
+                    );
+                  } on AppException catch (e) {
+                    messenger.showSnackBar(
+                      SnackBar(content: Text(e.message)),
+                    );
+                  }
                 },
                 child: const Text('Send Recovery Link'),
               ),
@@ -331,8 +342,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     ),
                   ),
                   validator: (value) {
-                    if (value == null || value.length < 6) {
-                      return 'Password must be at least 6 characters';
+                    final minLen = _isRegisterMode ? 8 : 6;
+                    if (value == null || value.length < minLen) {
+                      return 'Password must be at least $minLen characters';
                     }
                     return null;
                   },
@@ -398,7 +410,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
         ),
         const SizedBox(height: 14),
         Text(
-          'Appwrite Authentication ready · Light workspace active',
+          AppwriteConfig.isConfigured
+              ? 'Connected to Appwrite (${AppwriteConfig.endpoint})'
+              : 'Configure APPWRITE_ENDPOINT and APPWRITE_PROJECT_ID via --dart-define',
           textAlign: TextAlign.center,
           style: textTheme.bodySmall,
         ),

@@ -1,210 +1,228 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:appwrite/appwrite.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../appwrite/database_service.dart';
+import '../../../appwrite/storage_service.dart';
+import '../../../core/config/appwrite_config.dart';
+import '../../../core/errors/app_exception.dart';
+import '../../../core/network/backend_api_service.dart';
 import '../../../shared/models/uploaded_paper.dart';
+import '../../auth/data/auth_provider.dart';
 
 class PapersNotifier extends Notifier<List<UploadedPaper>> {
+  RealtimeSubscription? _subscription;
+
   @override
   List<UploadedPaper> build() {
-    final now = DateTime.now();
-    return [
-      UploadedPaper(
-        id: 'paper_2024_s1',
-        ownerId: 'usr_rohan_cse_01',
-        examName: 'GATE CSE',
-        branch: 'GATE CSE',
-        year: 2024,
-        session: 'Set 1',
-        questionPdfName: 'GATE_CSE_2024_Set1.pdf',
-        questionPdfSizeMb: 3.8,
-        answerKeyPdfName: 'GATE_CSE_2024_Set1_OfficialKey.pdf',
-        status: PaperProcessingStatus.completed,
-        progress: 100,
-        statusMessage: 'All 65 questions extracted & matched with official key',
-        totalQuestions: 6,
-        uncertainCount: 0,
-        uploadedAt: now.subtract(const Duration(days: 2)),
-      ),
-      UploadedPaper(
-        id: 'paper_2023',
-        ownerId: 'usr_rohan_cse_01',
-        examName: 'GATE CSE',
-        branch: 'GATE CSE',
-        year: 2023,
-        session: 'Single Session',
-        questionPdfName: 'GATE_CSE_2023_Paper.pdf',
-        questionPdfSizeMb: 4.1,
-        answerKeyPdfName: 'GATE_CSE_2023_AnswerKey.pdf',
-        status: PaperProcessingStatus.needsReview,
-        progress: 100,
-        statusMessage: '2 questions flagged for classification or answer review',
-        totalQuestions: 4,
-        uncertainCount: 2,
-        uploadedAt: now.subtract(const Duration(days: 5)),
-      ),
-      UploadedPaper(
-        id: 'paper_2022_s2',
-        ownerId: 'usr_rohan_cse_01',
-        examName: 'GATE CSE',
-        branch: 'GATE CSE',
-        year: 2022,
-        session: 'Set 2',
-        questionPdfName: 'GATE_CSE_2022_Set2.pdf',
-        questionPdfSizeMb: 3.4,
-        answerKeyPdfName: null,
-        status: PaperProcessingStatus.classifying,
-        progress: 65,
-        statusMessage: 'Classifying extracted questions via Groq backend worker',
-        totalQuestions: 2,
-        uncertainCount: 1,
-        uploadedAt: now.subtract(const Duration(minutes: 18)),
-      ),
-      UploadedPaper(
-        id: 'paper_2021',
-        ownerId: 'usr_rohan_cse_01',
-        examName: 'GATE CSE',
-        branch: 'GATE CSE',
-        year: 2021,
-        session: 'Set 1',
-        questionPdfName: 'GATE_CSE_2021_Scanned.pdf',
-        questionPdfSizeMb: 7.9,
-        answerKeyPdfName: null,
-        status: PaperProcessingStatus.failed,
-        progress: 28,
-        statusMessage: 'OCR fallback stopped on page 12',
-        errorMessage:
-            'Low-resolution scanned pages detected (OCR confidence < 40%). Re-upload a clearer PDF or retry processing.',
-        totalQuestions: 0,
-        uncertainCount: 0,
-        uploadedAt: now.subtract(const Duration(days: 8)),
-      ),
-    ];
+    final userId = ref.watch(authProvider.select((s) => s.user?.userId));
+    _subscription?.close();
+    _subscription = null;
+
+    ref.onDispose(() {
+      _subscription?.close();
+      _subscription = null;
+    });
+
+    if (userId == null || userId.isEmpty) {
+      return const [];
+    }
+
+    Future.microtask(() => _loadAndSubscribe(userId));
+    return const [];
   }
 
-  /// Simulates uploading a PDF to Appwrite Storage and starting a FastAPI job.
-  void uploadPaper({
+  DatabaseService get _db => ref.read(databaseServiceProvider);
+  StorageService get _storage => ref.read(storageServiceProvider);
+  BackendApiService get _backend => ref.read(backendApiServiceProvider);
+
+  Future<void> refresh() async {
+    final userId = ref.read(authProvider).user?.userId;
+    if (userId == null || userId.isEmpty) return;
+    final papers = await _db.listPapers(userId);
+    state = papers;
+  }
+
+  Future<void> _loadAndSubscribe(String userId) async {
+    try {
+      final papers = await _db.listPapers(userId);
+      if (ref.read(authProvider).user?.userId != userId) return;
+      state = papers;
+
+      _subscription = _db.subscribePapers((event) {
+        final payload = event.payload;
+        if (payload['ownerId']?.toString() != userId) return;
+        refresh();
+      });
+    } catch (_) {
+      // Keep empty list if Appwrite is unreachable or unconfigured.
+    }
+  }
+
+  /// Uploads PDFs to Appwrite Storage, saves `uploaded_papers` and
+  /// `processing_jobs` records in Appwrite Databases, and optionally enqueues
+  /// processing on the FastAPI backend (PRD Section 4.3, 6.4, 8.1).
+  Future<void> uploadPaper({
     required String examName,
     required String branch,
     required int year,
     required String session,
     required String questionPdfName,
     required double questionPdfSizeMb,
+    Uint8List? questionPdfBytes,
+    String? questionPdfPath,
     String? answerKeyPdfName,
-  }) {
-    final newId = 'paper_${DateTime.now().millisecondsSinceEpoch}';
+    Uint8List? answerKeyPdfBytes,
+    String? answerKeyPdfPath,
+    void Function(double progress)? onProgress,
+  }) async {
+    final user = ref.read(authProvider).user;
+    if (user == null) {
+      throw const AppException('You must be signed in to upload papers.');
+    }
+
+    final questionFileId = await _storage.uploadPdf(
+      ownerId: user.userId,
+      filename: questionPdfName,
+      bytes: questionPdfBytes,
+      filePath: questionPdfPath,
+      onProgress: onProgress,
+    );
+
+    String? answerKeyFileId;
+    if (answerKeyPdfName != null &&
+        (answerKeyPdfBytes != null || answerKeyPdfPath != null)) {
+      answerKeyFileId = await _storage.uploadPdf(
+        ownerId: user.userId,
+        filename: answerKeyPdfName,
+        bytes: answerKeyPdfBytes,
+        filePath: answerKeyPdfPath,
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    final paperId = ID.unique();
     final initial = UploadedPaper(
-      id: newId,
-      ownerId: 'usr_rohan_cse_01',
+      id: paperId,
+      ownerId: user.userId,
       examName: examName,
       branch: branch,
       year: year,
       session: session,
+      questionPdfFileId: questionFileId,
       questionPdfName: questionPdfName,
       questionPdfSizeMb: questionPdfSizeMb,
+      answerKeyPdfFileId: answerKeyFileId,
       answerKeyPdfName: answerKeyPdfName,
       status: PaperProcessingStatus.uploaded,
       progress: 15,
-      statusMessage: 'Uploaded to Appwrite Storage · Enqueuing FastAPI job',
+      statusMessage: AppwriteConfig.hasBackendApi
+          ? 'Uploaded to Appwrite Storage · Enqueuing backend job'
+          : 'Uploaded to Appwrite Storage · Waiting for backend worker',
       totalQuestions: 0,
-      uploadedAt: DateTime.now(),
+      uploadedAt: now,
+      updatedAt: now,
     );
 
-    state = [initial, ...state];
-    _simulatePipelineProgress(newId, hasAnswerKey: answerKeyPdfName != null);
+    final createdPaper = await _db.createPaper(initial);
+    state = [createdPaper, ...state];
+
+    final jobId = await _db.createProcessingJob(
+      ownerId: user.userId,
+      paperId: createdPaper.id,
+    );
+
+    if (AppwriteConfig.hasBackendApi) {
+      try {
+        final backendJobId = await _backend.enqueuePaperProcessing(
+          paperId: createdPaper.id,
+          questionPdfFileId: questionFileId,
+          answerKeyPdfFileId: answerKeyFileId,
+        );
+        final updated = await _db.updatePaper(createdPaper.id, {
+          'processingStatus': PaperProcessingStatus.queued.apiValue,
+          'processingJobId': backendJobId ?? jobId,
+          'progress': 20,
+          'statusMessage': 'Queued for PDF extraction & Groq classification',
+        });
+        _replacePaper(updated);
+      } catch (e) {
+        final failed = await _db.updatePaper(createdPaper.id, {
+          'processingStatus': PaperProcessingStatus.failed.apiValue,
+          'processingJobId': jobId,
+          'errorMessage': e.toString(),
+          'statusMessage': 'Failed to enqueue processing job',
+        });
+        _replacePaper(failed);
+      }
+    } else {
+      final updated = await _db.updatePaper(createdPaper.id, {
+        'processingJobId': jobId,
+      });
+      _replacePaper(updated);
+    }
   }
 
-  void retryJob(String paperId) {
+  Future<void> retryJob(String paperId) async {
     final index = state.indexWhere((p) => p.id == paperId);
     if (index == -1) return;
-
     final current = state[index];
-    final updated = current.copyWith(
-      status: PaperProcessingStatus.queued,
-      progress: 10,
-      statusMessage: 'Retry requested · Queued in FastAPI background worker',
-      errorMessage: null,
-    );
-    state = [
-      for (final p in state)
-        if (p.id == paperId) updated else p,
-    ];
-    _simulatePipelineProgress(
-      paperId,
-      hasAnswerKey: current.answerKeyPdfName != null,
-    );
+
+    final updated = await _db.updatePaper(paperId, {
+      'processingStatus': PaperProcessingStatus.queued.apiValue,
+      'progress': 10,
+      'statusMessage': 'Retry requested · Queued for backend processing',
+      'errorMessage': null,
+    });
+    _replacePaper(updated);
+
+    if (AppwriteConfig.hasBackendApi) {
+      if (current.processingJobId != null &&
+          current.processingJobId!.isNotEmpty) {
+        await _backend.retryJob(current.processingJobId!);
+      } else {
+        await _backend.enqueuePaperProcessing(
+          paperId: current.id,
+          questionPdfFileId: current.questionPdfFileId,
+          answerKeyPdfFileId: current.answerKeyPdfFileId,
+        );
+      }
+    }
   }
 
-  void markPaperReviewed(String paperId) {
-    state = [
-      for (final p in state)
-        if (p.id == paperId)
-          p.copyWith(
-            status: PaperProcessingStatus.completed,
-            uncertainCount: 0,
-            statusMessage: 'Manually verified and marked complete',
-          )
-        else
-          p,
-    ];
+  Future<void> markPaperReviewed(String paperId) async {
+    final updated = await _db.updatePaper(paperId, {
+      'processingStatus': PaperProcessingStatus.completed.apiValue,
+      'uncertainCount': 0,
+      'progress': 100,
+      'statusMessage': 'Manually verified and marked complete',
+    });
+    _replacePaper(updated);
   }
 
-  void deletePaper(String paperId) {
+  Future<void> deletePaper(String paperId) async {
+    final user = ref.read(authProvider).user;
+    if (user == null) return;
+    final index = state.indexWhere((p) => p.id == paperId);
+    if (index == -1) return;
+    final paper = state[index];
+
+    await _storage.deletePdfIfPresent(paper.questionPdfFileId);
+    await _storage.deletePdfIfPresent(paper.answerKeyPdfFileId);
+    await _db.deletePaperAndDerivedRecords(
+      ownerId: user.userId,
+      paperId: paperId,
+    );
     state = state.where((p) => p.id != paperId).toList();
   }
 
-  void _simulatePipelineProgress(
-    String paperId, {
-    required bool hasAnswerKey,
-  }) {
-    final stages = <(PaperProcessingStatus, int, String)>[
-      (
-        PaperProcessingStatus.extracting,
-        35,
-        'PyMuPDF extracting question stems, options, and page numbers',
-      ),
-      (
-        PaperProcessingStatus.classifying,
-        65,
-        'Classifying subject, topic, and subtopic using controlled taxonomy',
-      ),
-      if (hasAnswerKey)
-        (
-          PaperProcessingStatus.matchingAnswers,
-          88,
-          'Matching extracted questions against official answer-key PDF',
-        ),
-      (
-        hasAnswerKey
-            ? PaperProcessingStatus.completed
-            : PaperProcessingStatus.needsReview,
-        100,
-        hasAnswerKey
-            ? 'Extraction & answer-key matching complete'
-            : 'Questions extracted · No answer key supplied (needs review)',
-      ),
+  void _replacePaper(UploadedPaper updated) {
+    state = [
+      for (final p in state)
+        if (p.id == updated.id) updated else p,
     ];
-
-    for (var i = 0; i < stages.length; i++) {
-      Timer(Duration(milliseconds: 900 * (i + 1)), () {
-        if (!state.any((p) => p.id == paperId)) return;
-        final stage = stages[i];
-        state = [
-          for (final p in state)
-            if (p.id == paperId)
-              p.copyWith(
-                status: stage.$1,
-                progress: stage.$2,
-                statusMessage: stage.$3,
-                totalQuestions: stage.$2 == 100 ? 12 : p.totalQuestions,
-                uncertainCount:
-                    stage.$1 == PaperProcessingStatus.needsReview ? 2 : 0,
-              )
-            else
-              p,
-        ];
-      });
-    }
   }
 }
 
