@@ -3,23 +3,72 @@ import os
 import time
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
 PROMPT_VERSION = "v1"
 
+_PREFERRED_MODEL_ORDER = [
+    "llama-3.3-70b-versatile",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3-32b",
+    "llama-3.1-8b-instant",
+]
 
-def _cors_headers() -> dict[str, str]:
+
+def _cors_headers() -> Dict[str, str]:
     return {"Content-Type": "application/json"}
 
 
-def _json_response(context: Any, status_code: int, payload: dict[str, Any]) -> Any:
+def _json_response(context: Any, status_code: int, payload: Dict[str, Any]) -> Any:
     return context.res.json(payload, status_code, _cors_headers())
 
 
-def _build_prompt(question: dict[str, Any]) -> str:
+def _list_groq_models(api_key: str) -> List[str]:
+    req = urllib.request.Request(
+        GROQ_MODELS_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+            "User-Agent": "gateprep-appwrite-function/1.0",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        models = [
+            str(m["id"])
+            for m in data.get("data", [])
+            if isinstance(m, dict) and m.get("id") and m.get("active", True)
+        ]
+        # Filter out audio/moderation-only models
+        return [
+            mid
+            for mid in models
+            if not any(
+                skip in mid.lower()
+                for skip in ("whisper", "tts", "guard", "safeguard", "orpheus")
+            )
+        ]
+
+
+def _pick_fallback_model(api_key: str, exclude_model: str) -> str:
+    available = [m for m in _list_groq_models(api_key) if m != exclude_model]
+    if not available:
+        raise RuntimeError("No active chat models available on this Groq API key.")
+    for preferred in _PREFERRED_MODEL_ORDER:
+        if preferred in available:
+            return preferred
+    return available[0]
+
+
+def _build_prompt(question: Dict[str, Any]) -> str:
     q_type = str(question.get("questionType", "mcq")).upper()
     q_text = str(question.get("questionText", "")).strip()
     snippet = str(question.get("codeOrTableSnippet") or "").strip()
@@ -64,7 +113,7 @@ def _build_prompt(question: dict[str, Any]) -> str:
     )
 
 
-def _call_groq(api_key: str, model: str, prompt: str) -> dict[str, Any]:
+def _call_groq_once(api_key: str, model: str, prompt: str) -> Dict[str, Any]:
     body = json.dumps(
         {
             "model": model,
@@ -86,7 +135,7 @@ def _call_groq(api_key: str, model: str, prompt: str) -> dict[str, Any]:
         "User-Agent": "gateprep-appwrite-function/1.0",
     }
 
-    last_err: Exception | None = None
+    last_err: Optional[Exception] = None
     for attempt in range(2):
         req = urllib.request.Request(GROQ_API_URL, data=body, headers=headers, method="POST")
         try:
@@ -101,6 +150,8 @@ def _call_groq(api_key: str, model: str, prompt: str) -> dict[str, Any]:
             err_body = err.read().decode("utf-8", errors="replace")
             if err.code == 429:
                 raise RuntimeError("Groq rate limit reached. Please retry shortly.") from err
+            if err.code == 404 or "model_not_found" in err_body:
+                raise LookupError(f"Model '{model}' unavailable: {err_body[:200]}") from err
             last_err = RuntimeError(f"Groq HTTP {err.code}: {err_body[:300]}")
             if err.code >= 500 and attempt == 0:
                 time.sleep(0.8)
@@ -115,7 +166,15 @@ def _call_groq(api_key: str, model: str, prompt: str) -> dict[str, Any]:
     raise last_err or RuntimeError("Groq request failed.")
 
 
-def _fetch_question_from_appwrite(question_id: str) -> dict[str, Any] | None:
+def _call_groq(api_key: str, model: str, prompt: str) -> tuple:
+    try:
+        return _call_groq_once(api_key, model, prompt), model
+    except LookupError:
+        fallback = _pick_fallback_model(api_key, model)
+        return _call_groq_once(api_key, fallback, prompt), fallback
+
+
+def _fetch_question_from_appwrite(question_id: str) -> Optional[Dict[str, Any]]:
     endpoint = os.environ.get("APPWRITE_ENDPOINT", "").rstrip("/")
     project_id = os.environ.get("APPWRITE_PROJECT_ID", "")
     api_key = os.environ.get("APPWRITE_API_KEY", "")
@@ -148,7 +207,7 @@ def main(context: Any) -> Any:
     except Exception:
         return _json_response(context, 400, {"error": "Invalid JSON request body."})
 
-    groq_api_key = os.environ.get("GROQ_API_KEYc", "").strip()
+    groq_api_key = os.environ.get("GROQ_API_KEY", "").strip()
     if not groq_api_key:
         return _json_response(
             context,
@@ -158,6 +217,12 @@ def main(context: Any) -> Any:
                 "generationStatus": "unavailable",
             },
         )
+
+    if payload.get("action") == "list_models":
+        try:
+            return _json_response(context, 200, {"models": _list_groq_models(groq_api_key)})
+        except Exception as err:
+            return _json_response(context, 502, {"error": str(err)})
 
     question_id = str(payload.get("questionId", "")).strip()
     question_data = payload.get("question")
@@ -176,7 +241,7 @@ def main(context: Any) -> Any:
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
     try:
-        parsed = _call_groq(groq_api_key, model, _build_prompt(question_data))
+        parsed, used_model = _call_groq(groq_api_key, model, _build_prompt(question_data))
     except Exception as err:
         context.error(f"Groq generation failed: {err}")
         return _json_response(
@@ -188,8 +253,6 @@ def main(context: Any) -> Any:
             },
         )
 
-    # Return normalized explanation matching QuestionExplanation.fromMap without
-    # persisting to question_explanations unless explicitly saved from the UI.
     response_payload = {
         "questionId": question_id,
         "simpleExplanation": str(parsed.get("simple_explanation", "")).strip(),
@@ -205,7 +268,7 @@ def main(context: Any) -> Any:
         "commonMistake": str(parsed.get("common_mistake", "")).strip(),
         "relatedConcepts": [str(c) for c in (parsed.get("related_concepts") or [])],
         "provider": "Groq",
-        "model": model,
+        "model": used_model,
         "promptVersion": PROMPT_VERSION,
         "generationStatus": "completed",
     }

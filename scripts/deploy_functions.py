@@ -119,7 +119,7 @@ def build_tar_gz(source_dir: Path) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for item in sorted(source_dir.rglob("*")):
-            if item.is_file():
+            if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc":
                 arcname = item.relative_to(source_dir).as_posix()
                 tar.add(item, arcname=arcname)
     return buf.getvalue()

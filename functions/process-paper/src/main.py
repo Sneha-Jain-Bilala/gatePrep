@@ -6,13 +6,24 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 from pypdf import PdfReader
 
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
+
+_PREFERRED_MODEL_ORDER = [
+    "llama-3.3-70b-versatile",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3-32b",
+    "llama-3.1-8b-instant",
+]
 
 
 def _now_iso() -> str:
@@ -22,7 +33,7 @@ def _now_iso() -> str:
 def _appwrite_request(
     method: str,
     path: str,
-    payload: dict[str, Any] | None = None,
+    payload: Optional[Dict[str, Any]] = None,
 ) -> Any:
     endpoint = os.environ.get("APPWRITE_ENDPOINT", "").rstrip("/")
     project_id = os.environ.get("APPWRITE_PROJECT_ID", "")
@@ -39,15 +50,19 @@ def _appwrite_request(
         data = json.dumps(payload).encode("utf-8")
 
     req = urllib.request.Request(f"{endpoint}{path}", data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        raw = resp.read()
-        if path.endswith("/download"):
-            return raw
-        text = raw.decode("utf-8")
-        return json.loads(text) if text else None
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            if path.endswith("/download"):
+                return raw
+            text = raw.decode("utf-8")
+            return json.loads(text) if text else None
+    except urllib.error.HTTPError as err:
+        body = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Appwrite {method} {path} HTTP {err.code}: {body[:300]}") from err
 
 
-def _update_paper(db_id: str, paper_id: str, fields: dict[str, Any]) -> None:
+def _update_paper(db_id: str, paper_id: str, fields: Dict[str, Any]) -> None:
     _appwrite_request(
         "PATCH",
         f"/tablesdb/{db_id}/tables/uploaded_papers/rows/{paper_id}",
@@ -55,7 +70,7 @@ def _update_paper(db_id: str, paper_id: str, fields: dict[str, Any]) -> None:
     )
 
 
-def _update_job(db_id: str, job_id: str | None, fields: dict[str, Any]) -> None:
+def _update_job(db_id: str, job_id: Optional[str], fields: Dict[str, Any]) -> None:
     if not job_id:
         return
     try:
@@ -68,9 +83,9 @@ def _update_job(db_id: str, job_id: str | None, fields: dict[str, Any]) -> None:
         pass
 
 
-def _extract_pdf_pages(pdf_bytes: bytes) -> list[tuple[int, str]]:
+def _extract_pdf_pages(pdf_bytes: bytes) -> List[Tuple[int, str]]:
     reader = PdfReader(io.BytesIO(pdf_bytes))
-    pages: list[tuple[int, str]] = []
+    pages: List[Tuple[int, str]] = []
     for idx, page in enumerate(reader.pages, start=1):
         text = (page.extract_text() or "").strip()
         if text:
@@ -78,13 +93,45 @@ def _extract_pdf_pages(pdf_bytes: bytes) -> list[tuple[int, str]]:
     return pages
 
 
-def _extract_questions_with_groq(
+def _pick_fallback_model(api_key: str, exclude_model: str) -> str:
+    req = urllib.request.Request(
+        GROQ_MODELS_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+            "User-Agent": "gateprep-appwrite-function/1.0",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        available = [
+            str(m["id"])
+            for m in data.get("data", [])
+            if isinstance(m, dict)
+            and m.get("id")
+            and m.get("active", True)
+            and str(m["id"]) != exclude_model
+            and not any(
+                skip in str(m["id"]).lower()
+                for skip in ("whisper", "tts", "guard", "safeguard", "orpheus")
+            )
+        ]
+    if not available:
+        raise RuntimeError("No active chat models available on Groq API key.")
+    for preferred in _PREFERRED_MODEL_ORDER:
+        if preferred in available:
+            return preferred
+    return available[0]
+
+
+def _call_groq_extract(
     groq_api_key: str,
     model: str,
     page_num: int,
     page_text: str,
     answer_key_text: str,
-) -> list[dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], str]:
     prompt = (
         "Extract all GATE CSE questions from this PDF page text into a JSON object with key 'questions'. "
         "Each item in 'questions' must have:\n"
@@ -102,32 +149,46 @@ def _extract_questions_with_groq(
         f"Page {page_num} text:\n{page_text[:6000]}\n"
         + (f"\nAnswer key excerpt:\n{answer_key_text[:3000]}" if answer_key_text else "")
     )
-    body = json.dumps(
-        {
-            "model": model,
-            "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": "Return strictly valid JSON with a 'questions' list."},
-                {"role": "user", "content": prompt},
-            ],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        GROQ_API_URL,
-        data=body,
-        headers={
-            "Authorization": f"Bearer {groq_api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "gateprep-appwrite-function/1.0",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
-        parsed = json.loads(raw["choices"][0]["message"]["content"])
-        items = parsed.get("questions") or []
-        return [q for q in items if isinstance(q, dict) and q.get("questionText")]
+
+    current_model = model
+    for attempt in range(3):
+        body = json.dumps(
+            {
+                "model": current_model,
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "Return strictly valid JSON with a 'questions' list."},
+                    {"role": "user", "content": prompt},
+                ],
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            GROQ_API_URL,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {groq_api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "gateprep-appwrite-function/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+                parsed = json.loads(raw["choices"][0]["message"]["content"])
+                items = parsed.get("questions") or []
+                return [q for q in items if isinstance(q, dict) and q.get("questionText")], current_model
+        except urllib.error.HTTPError as err:
+            err_body = err.read().decode("utf-8", errors="replace")
+            if (err.code == 404 or "model_not_found" in err_body) and attempt == 0:
+                current_model = _pick_fallback_model(groq_api_key, current_model)
+                continue
+            if err.code == 429 and attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Groq HTTP {err.code}: {err_body[:300]}") from err
+    return [], current_model
 
 
 def main(context: Any) -> Any:
@@ -204,7 +265,13 @@ def main(context: Any) -> Any:
         ]
 
         for page_num, page_text in pages:
-            extracted = _extract_questions_with_groq(groq_api_key, model, page_num, page_text, answer_key_text)
+            extracted, model = _call_groq_extract(
+                groq_api_key,
+                model,
+                page_num,
+                page_text,
+                answer_key_text,
+            )
             for item in extracted:
                 q_num = int(item.get("questionNumber") or (saved_count + 1))
                 row_id = re.sub(r"[^a-zA-Z0-9_-]", "", f"{paper_id}_q{q_num}")[:36]
@@ -259,7 +326,7 @@ def main(context: Any) -> Any:
             },
         )
         _update_job(db_id, job_id, {"status": final_status, "progress": 100, "completedAt": _now_iso()})
-        return context.res.json({"paperId": paper_id, "totalQuestions": saved_count, "status": final_status}, 200)
+        return context.res.json({"paperId": paper_id, "totalQuestions": saved_count, "status": final_status, "model": model}, 200)
     except Exception as err:
         context.error(f"Paper processing failed: {err}")
         _update_paper(
