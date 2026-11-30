@@ -52,6 +52,10 @@ class AppwriteConfig {
   static const String paperPdfsBucketId = 'paper_pdfs';
   static const String questionDiagramsBucketId = 'question_diagrams';
 
+  // Appwrite Function IDs
+  static const String groqExplainFunctionId = 'groq-explain';
+  static const String processPaperFunctionId = 'process-paper';
+
   static bool get isConfigured =>
       endpoint.trim().isNotEmpty && projectId.trim().isNotEmpty;
 

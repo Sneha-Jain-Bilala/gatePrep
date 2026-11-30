@@ -10,6 +10,7 @@ class AppwriteServices {
     required this.account,
     required this.tablesDB,
     required this.storage,
+    required this.functions,
     required this.realtime,
   });
 
@@ -30,6 +31,7 @@ class AppwriteServices {
       account: Account(client),
       tablesDB: TablesDB(client),
       storage: Storage(client),
+      functions: Functions(client),
       realtime: Realtime(client),
     );
   }
@@ -38,6 +40,7 @@ class AppwriteServices {
   final Account account;
   final TablesDB tablesDB;
   final Storage storage;
+  final Functions functions;
   final Realtime realtime;
 }
 

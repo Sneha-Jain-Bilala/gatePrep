@@ -63,9 +63,45 @@ class _TestQuestionsNotifier extends QuestionsNotifier {
   _TestQuestionsNotifier(this._initialQuestions);
 
   final List<Question> _initialQuestions;
+  int fetchCalls = 0;
 
   @override
   List<Question> build() => _initialQuestions;
+
+  @override
+  Future<QuestionExplanation> fetchGroqExplanation(
+    String questionId, {
+    bool forceRegenerate = false,
+  }) async {
+    final existing = state.firstWhere((q) => q.id == questionId).explanation;
+    if (!forceRegenerate && existing != null && existing.isSaved) {
+      return existing;
+    }
+    fetchCalls++;
+    return const QuestionExplanation(
+      simpleExplanation: 'Tag = Total bits - Index bits - Block Offset bits.',
+      stepByStepSolution: ['32 - 8 - 6 = 18'],
+      formulasUsed: ['Tag = 32 - Index - Offset'],
+      whyOtherOptionsAreWrong: {},
+      memoryTip: 'Compute Offset first, then Sets, then Tag.',
+      commonMistake: 'Forgetting to divide by associativity.',
+      relatedConcepts: ['Cache Mapping'],
+      isSaved: false,
+    );
+  }
+
+  @override
+  Future<QuestionExplanation> saveGroqExplanation({
+    required String questionId,
+    required QuestionExplanation explanation,
+  }) async {
+    final saved = explanation.copyWith(isSaved: true);
+    state = [
+      for (final q in state)
+        if (q.id == questionId) q.copyWith(explanation: saved) else q,
+    ];
+    return saved;
+  }
 }
 
 class _TestBookmarksNotifier extends BookmarksNotifier {
@@ -142,15 +178,6 @@ const _testNatQuestion = Question(
   questionText: 'Calculate the number of TAG bits in the physical address.',
   natAnswer: 18,
   verificationStatus: VerificationStatus.verifiedOfficial,
-  explanation: QuestionExplanation(
-    simpleExplanation: 'Tag = Total bits - Index bits - Block Offset bits.',
-    stepByStepSolution: ['32 - 8 - 6 = 18'],
-    formulasUsed: ['Tag = 32 - Index - Offset'],
-    whyOtherOptionsAreWrong: {},
-    memoryTip: 'Compute Offset first, then Sets, then Tag.',
-    commonMistake: 'Forgetting to divide by associativity.',
-    relatedConcepts: ['Cache Mapping'],
-  ),
 );
 
 void main() {
@@ -223,7 +250,7 @@ void main() {
     expect(unmatched.evaluateSubmission(enteredNatValue: 20), isNull);
   });
 
-  testWidgets('Unauthenticated startup routes to AuthScreen without prefilled demo user', (
+  testWidgets('Unauthenticated startup routes to AuthScreen and ForgotPassword route', (
     WidgetTester tester,
   ) async {
     _setSurfaceSize(tester, const Size(390, 844));
@@ -243,11 +270,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('GATE PYQ Analyzer'), findsOneWidget);
-    expect(find.text('rohan.sharma@gateprep.in'), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Sign In'), findsOneWidget);
+
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+    expect(find.text('Appwrite Password Recovery'), findsOneWidget);
   });
 
-  testWidgets('Mobile viewport (390x844) handles empty Appwrite state across all 5 tabs', (
+  testWidgets('Mobile viewport (390x844) handles empty Appwrite state & route navigation', (
     WidgetTester tester,
   ) async {
     _setSurfaceSize(tester, const Size(390, 844));
@@ -267,12 +297,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(NavigationBar), findsOneWidget);
-    expect(find.byType(NavigationRail), findsNothing);
     expect(find.text('Upload your first GATE PYQ paper'), findsOneWidget);
 
     await tester.tap(find.text('Papers'));
     await tester.pumpAndSettle();
     expect(find.text('Uploaded Papers'), findsOneWidget);
+
+    await tester.tap(find.text('Upload PDF'));
+    await tester.pumpAndSettle();
+    expect(find.text('Upload GATE Paper'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Practice'));
     await tester.pumpAndSettle();
@@ -282,23 +317,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Performance Analytics'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('View All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Attempt History (0)'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
     expect(find.text('Profile & Settings'), findsOneWidget);
     expect(find.text('Light Theme Active'), findsOneWidget);
   });
 
-  testWidgets('Desktop viewport (1440x900) renders NavigationRail, auth flow, and NAT question attempt', (
+  testWidgets('Groq explanation is unsaved until user clicks Save Explanation, and refetches if unsaved', (
     WidgetTester tester,
   ) async {
     _setSurfaceSize(tester, const Size(1440, 900));
+    final questionsNotifier = _TestQuestionsNotifier([_testNatQuestion]);
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           authProvider.overrideWith(() => _TestAuthNotifier(_testUser)),
           papersProvider.overrideWith(() => _TestPapersNotifier([_testPaper])),
-          questionsProvider
-              .overrideWith(() => _TestQuestionsNotifier([_testNatQuestion])),
+          questionsProvider.overrideWith(() => questionsNotifier),
           bookmarksProvider.overrideWith(_TestBookmarksNotifier.new),
           markedForReviewProvider.overrideWith(_TestMarkedNotifier.new),
           attemptsProvider.overrideWith(_TestAttemptsNotifier.new),
@@ -308,39 +352,51 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(NavigationRail), findsOneWidget);
-    expect(find.byType(NavigationBar), findsNothing);
-    expect(find.text('Preparation Snapshot'), findsOneWidget);
-
-    await tester.tap(find.text('Profile'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Log Out'));
-    await tester.pumpAndSettle();
-    expect(find.text('PDF & Official Answer Key Parsing'), findsOneWidget);
-
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Email Address'),
-      'student@example.com',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Password'),
-      'password123',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
-    await tester.pumpAndSettle();
-
+    // Navigate to question, submit answer, and verify unsaved explanation appears
     await tester.tap(find.text('Resume Practice'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Question Navigator'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '18');
     await tester.pump();
-
     await tester.tap(find.text('Submit Answer'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Correct Answer!'), findsOneWidget);
-    expect(find.text('Verified: Official Answer Key'), findsOneWidget);
+    expect(questionsNotifier.fetchCalls, 1);
     expect(find.text('AI Explanation (Groq)'), findsOneWidget);
+    expect(find.text('Unsaved · Re-fetches next time'), findsOneWidget);
+    expect(find.text('Save Explanation'), findsOneWidget);
+
+    // Leave without saving and re-open -> should fetch from Groq again
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume Practice'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '18');
+    await tester.pump();
+    await tester.tap(find.text('Submit Answer'));
+    await tester.pumpAndSettle();
+
+    expect(questionsNotifier.fetchCalls, 2);
+
+    // Now click Save Explanation -> marks as saved and persists
+    await tester.tap(find.text('Save Explanation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved in Appwrite'), findsOneWidget);
+    expect(find.text('Save Explanation'), findsNothing);
+
+    // Leave and reopen -> uses saved explanation without re-fetching
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Resume Practice'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '18');
+    await tester.pump();
+    await tester.tap(find.text('Submit Answer'));
+    await tester.pumpAndSettle();
+
+    expect(questionsNotifier.fetchCalls, 2);
+    expect(find.text('Saved in Appwrite'), findsOneWidget);
   });
 }

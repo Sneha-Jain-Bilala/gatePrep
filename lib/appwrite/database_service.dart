@@ -321,7 +321,33 @@ class DatabaseService {
       ],
     );
     if (res.rows.isEmpty) return null;
-    return QuestionExplanation.fromMap(res.rows.first.data);
+    return QuestionExplanation.fromMap(res.rows.first.data, isSaved: true);
+  }
+
+  Future<QuestionExplanation> saveQuestionExplanation({
+    required String ownerId,
+    required String questionId,
+    required QuestionExplanation explanation,
+  }) async {
+    try {
+      final rowId = questionId.length <= 36
+          ? questionId
+          : questionId.substring(0, 36);
+      await _tablesDB.upsertRow(
+        databaseId: AppwriteConfig.databaseId,
+        tableId: AppwriteConfig.questionExplanationsCollectionId,
+        rowId: rowId,
+        data: explanation.toMap(ownerId: ownerId, questionId: questionId),
+        permissions: _ownerPermissions(ownerId),
+      );
+      return explanation.copyWith(isSaved: true);
+    } on AppwriteException catch (e) {
+      throw AppException(
+        e.message ?? 'Failed to save explanation to Appwrite.',
+        code: e.code,
+        cause: e,
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------

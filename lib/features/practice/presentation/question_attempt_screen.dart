@@ -33,7 +33,10 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
   bool _hasSubmitted = false;
   bool? _evaluationResult;
   bool _showExplanation = false;
-  bool _isRetryingGroq = false;
+  bool _isFetchingGroq = false;
+  bool _isSavingGroq = false;
+  QuestionExplanation? _transientExplanation;
+  String? _groqError;
 
   @override
   void didUpdateWidget(covariant QuestionAttemptScreen oldWidget) {
@@ -49,7 +52,10 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
     _hasSubmitted = false;
     _evaluationResult = null;
     _showExplanation = false;
-    _isRetryingGroq = false;
+    _isFetchingGroq = false;
+    _isSavingGroq = false;
+    _transientExplanation = null;
+    _groqError = null;
   }
 
   @override
@@ -114,6 +120,10 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
       _showExplanation = autoExpand;
     });
 
+    if (autoExpand && question.explanation == null && _transientExplanation == null) {
+      _fetchExplanation(question.id);
+    }
+
     ref
         .read(attemptsProvider.notifier)
         .recordAttempt(
@@ -130,11 +140,62 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
     });
   }
 
-  Future<void> _retryExplanation(String questionId) async {
-    setState(() => _isRetryingGroq = true);
-    await ref.read(questionsProvider.notifier).retryGroqExplanation(questionId);
-    if (mounted) {
-      setState(() => _isRetryingGroq = false);
+  Future<void> _fetchExplanation(
+    String questionId, {
+    bool forceRegenerate = false,
+  }) async {
+    setState(() {
+      _isFetchingGroq = true;
+      _groqError = null;
+    });
+    try {
+      final fetched = await ref
+          .read(questionsProvider.notifier)
+          .fetchGroqExplanation(questionId, forceRegenerate: forceRegenerate);
+      if (mounted) {
+        setState(() {
+          _transientExplanation = fetched;
+          _isFetchingGroq = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isFetchingGroq = false;
+          _groqError = e.toString();
+        });
+      }
+    }
+  }
+
+  Future<void> _saveExplanation(
+    String questionId,
+    QuestionExplanation explanation,
+  ) async {
+    setState(() => _isSavingGroq = true);
+    try {
+      final saved = await ref
+          .read(questionsProvider.notifier)
+          .saveGroqExplanation(
+            questionId: questionId,
+            explanation: explanation,
+          );
+      if (mounted) {
+        setState(() {
+          _transientExplanation = saved;
+          _isSavingGroq = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Groq explanation saved to Appwrite')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isSavingGroq = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save explanation: $e')),
+        );
+      }
     }
   }
 
@@ -304,22 +365,34 @@ class _QuestionAttemptScreenState extends ConsumerState<QuestionAttemptScreen> {
         ),
     ];
 
+    final activeExplanation = _transientExplanation ?? question.explanation;
+
     final feedbackAndExplanation = <Widget>[
       if (_hasSubmitted) ...[
         _ResultFeedbackBanner(
           question: question,
           evaluationResult: _evaluationResult,
           showExplanation: _showExplanation,
-          onToggleExplanation: () => setState(
-            () => _showExplanation = !_showExplanation,
-          ),
+          onToggleExplanation: () {
+            final next = !_showExplanation;
+            setState(() => _showExplanation = next);
+            if (next && activeExplanation == null && !_isFetchingGroq) {
+              _fetchExplanation(question.id);
+            }
+          },
         ),
         if (_showExplanation) ...[
           const SizedBox(height: 12),
           _GroqExplanationCard(
-            question: question,
-            isRetrying: _isRetryingGroq,
-            onRetry: () => _retryExplanation(question.id),
+            explanation: activeExplanation,
+            isFetching: _isFetchingGroq,
+            isSaving: _isSavingGroq,
+            errorMessage: _groqError,
+            onFetchOrRetry: () =>
+                _fetchExplanation(question.id, forceRegenerate: activeExplanation != null),
+            onSave: activeExplanation == null || activeExplanation.isSaved
+                ? null
+                : () => _saveExplanation(question.id, activeExplanation),
           ),
         ],
       ] else if (isWideWorkspace)
@@ -846,21 +919,48 @@ class _ResultFeedbackBanner extends StatelessWidget {
 
 class _GroqExplanationCard extends StatelessWidget {
   const _GroqExplanationCard({
-    required this.question,
-    required this.isRetrying,
-    required this.onRetry,
+    required this.explanation,
+    required this.isFetching,
+    required this.isSaving,
+    required this.errorMessage,
+    required this.onFetchOrRetry,
+    this.onSave,
   });
 
-  final Question question;
-  final bool isRetrying;
-  final VoidCallback onRetry;
+  final QuestionExplanation? explanation;
+  final bool isFetching;
+  final bool isSaving;
+  final String? errorMessage;
+  final VoidCallback onFetchOrRetry;
+  final VoidCallback? onSave;
 
   @override
   Widget build(BuildContext context) {
-    final explanation = question.explanation;
+    final exp = explanation;
     final textTheme = Theme.of(context).textTheme;
 
-    if (explanation == null || !explanation.isAvailable) {
+    if (isFetching && exp == null) {
+      return const Card(
+        child: Padding(
+          padding: EdgeInsets.all(18),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 12),
+              Expanded(
+                child: Text('Generating explanation via Groq Appwrite Function...'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (exp == null || !exp.isAvailable) {
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -874,13 +974,14 @@ class _GroqExplanationCard extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'The Groq backend explanation service could not be reached or hit a rate limit. Your practice attempt and verified answer check are unaffected.',
+                errorMessage ??
+                    'The Groq backend explanation service could not be reached or hit a rate limit. Your practice attempt and verified answer check are unaffected.',
                 style: textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
-                onPressed: isRetrying ? null : onRetry,
-                icon: isRetrying
+                onPressed: isFetching ? null : onFetchOrRetry,
+                icon: isFetching
                     ? const SizedBox(
                         width: 16,
                         height: 16,
@@ -888,7 +989,7 @@ class _GroqExplanationCard extends StatelessWidget {
                       )
                     : const Icon(Icons.refresh_rounded, size: 18),
                 label: Text(
-                  isRetrying ? 'Fetching Explanation...' : 'Retry Explanation',
+                  isFetching ? 'Fetching Explanation...' : 'Fetch Explanation',
                 ),
               ),
             ],
@@ -915,24 +1016,72 @@ class _GroqExplanationCard extends StatelessWidget {
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const StatusPill(
-                  label: 'AI Explanation (Groq)',
-                  tone: PillTone.accent,
-                  icon: Icons.bolt_rounded,
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    const StatusPill(
+                      label: 'AI Explanation (Groq)',
+                      tone: PillTone.accent,
+                      icon: Icons.bolt_rounded,
+                    ),
+                    StatusPill(
+                      label: exp.isSaved
+                          ? 'Saved in Appwrite'
+                          : 'Unsaved · Re-fetches next time',
+                      tone: exp.isSaved ? PillTone.success : PillTone.warning,
+                      icon: exp.isSaved
+                          ? Icons.cloud_done_outlined
+                          : Icons.schedule_rounded,
+                    ),
+                  ],
                 ),
-                Text(explanation.model, style: textTheme.labelMedium),
+                Text(exp.model, style: textTheme.labelMedium),
               ],
             ),
           ),
           const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (!exp.isSaved && onSave != null)
+                FilledButton.icon(
+                  onPressed: isSaving ? null : onSave,
+                  icon: isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.save_outlined, size: 18),
+                  label: Text(isSaving ? 'Saving...' : 'Save Explanation'),
+                ),
+              OutlinedButton.icon(
+                onPressed: isFetching ? null : onFetchOrRetry,
+                icon: isFetching
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(isFetching ? 'Regenerating...' : 'Regenerate'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Text('Simple Explanation', style: textTheme.titleSmall),
           const SizedBox(height: 4),
-          Text(explanation.simpleExplanation, style: textTheme.bodyMedium),
-          if (explanation.stepByStepSolution.isNotEmpty) ...[
+          Text(exp.simpleExplanation, style: textTheme.bodyMedium),
+          if (exp.stepByStepSolution.isNotEmpty) ...[
             const SizedBox(height: 14),
             Text('Step-by-Step Solution', style: textTheme.titleSmall),
             const SizedBox(height: 6),
-            ...explanation.stepByStepSolution.map(
+            ...exp.stepByStepSolution.map(
               (step) => Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Row(
@@ -948,14 +1097,14 @@ class _GroqExplanationCard extends StatelessWidget {
               ),
             ),
           ],
-          if (explanation.formulasUsed.isNotEmpty) ...[
+          if (exp.formulasUsed.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text('Formula Used', style: textTheme.titleSmall),
             const SizedBox(height: 6),
             Wrap(
               spacing: 8,
               runSpacing: 6,
-              children: explanation.formulasUsed
+              children: exp.formulasUsed
                   .map(
                     (f) => Container(
                       padding: const EdgeInsets.symmetric(
@@ -981,11 +1130,11 @@ class _GroqExplanationCard extends StatelessWidget {
                   .toList(),
             ),
           ],
-          if (explanation.whyOtherOptionsAreWrong.isNotEmpty) ...[
+          if (exp.whyOtherOptionsAreWrong.isNotEmpty) ...[
             const SizedBox(height: 14),
             Text('Why Other Options Are Wrong', style: textTheme.titleSmall),
             const SizedBox(height: 6),
-            ...explanation.whyOtherOptionsAreWrong.entries.map(
+            ...exp.whyOtherOptionsAreWrong.entries.map(
               (entry) => Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
@@ -995,74 +1144,78 @@ class _GroqExplanationCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.accentPurpleBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppTheme.accentPurpleBorder),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.lightbulb_outline_rounded,
-                  size: 18,
-                  color: AppTheme.accentPurple,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Memory Tip', style: textTheme.titleSmall),
-                      const SizedBox(height: 2),
-                      Text(explanation.memoryTip, style: textTheme.bodySmall),
-                    ],
+          if (exp.memoryTip.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.accentPurpleBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppTheme.accentPurpleBorder),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.lightbulb_outline_rounded,
+                    size: 18,
+                    color: AppTheme.accentPurple,
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.warningBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppTheme.warningBorder),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.warning_amber_rounded,
-                  size: 18,
-                  color: AppTheme.warningAmber,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Common Mistake to Avoid',
-                        style: textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        explanation.commonMistake,
-                        style: textTheme.bodySmall,
-                      ),
-                    ],
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Memory Tip', style: textTheme.titleSmall),
+                        const SizedBox(height: 2),
+                        Text(exp.memoryTip, style: textTheme.bodySmall),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+          ],
+          if (exp.commonMistake.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.warningBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppTheme.warningBorder),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: AppTheme.warningAmber,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Common Mistake to Avoid',
+                          style: textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          exp.commonMistake,
+                          style: textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

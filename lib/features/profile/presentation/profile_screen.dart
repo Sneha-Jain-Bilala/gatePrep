@@ -139,7 +139,7 @@ class ProfileScreen extends ConsumerWidget {
                 title: const Text('Bookmarked Questions'),
                 subtitle: Text('${bookmarks.length} questions saved'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => context.go('/practice?filter=bookmarked'),
+                onTap: () => context.go('/practice/bookmarks'),
               ),
               const Divider(height: 1),
               ListTile(
@@ -150,7 +150,7 @@ class ProfileScreen extends ConsumerWidget {
                 title: const Text('Marked for Review'),
                 subtitle: Text('${markedForReview.length} questions flagged'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => context.go('/practice?filter=review'),
+                onTap: () => context.go('/practice/review'),
               ),
             ],
           ),

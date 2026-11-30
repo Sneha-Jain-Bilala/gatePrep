@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../appwrite/database_service.dart';
+import '../../../appwrite/functions_service.dart';
 import '../../../core/config/appwrite_config.dart';
+import '../../../core/errors/app_exception.dart';
 import '../../../core/network/backend_api_service.dart';
 import '../../../shared/models/attempt_record.dart';
 import '../../../shared/models/question.dart';
@@ -21,6 +23,7 @@ class QuestionsNotifier extends Notifier<List<Question>> {
   }
 
   DatabaseService get _db => ref.read(databaseServiceProvider);
+  FunctionsService get _functions => ref.read(functionsServiceProvider);
   BackendApiService get _backend => ref.read(backendApiServiceProvider);
 
   Future<void> refresh() async {
@@ -81,30 +84,73 @@ class QuestionsNotifier extends Notifier<List<Question>> {
     ];
   }
 
-  /// Checks Appwrite `question_explanations` cache first, then calls the
-  /// FastAPI Groq explanation endpoint when configured (PRD Section 8.4).
-  Future<void> retryGroqExplanation(String questionId) async {
+  /// Checks Appwrite `question_explanations` for a saved explanation first.
+  /// If none is saved, fetches a transient explanation from the `groq-explain`
+  /// Appwrite Function (`isSaved: false`) without persisting it—so if the user
+  /// does not save it from the UI, subsequent visits fetch again.
+  Future<QuestionExplanation> fetchGroqExplanation(
+    String questionId, {
+    bool forceRegenerate = false,
+  }) async {
     final userId = ref.read(authProvider).user?.userId;
-    if (userId == null) return;
+    if (userId == null || userId.isEmpty) {
+      throw const AppException('Sign in to fetch Groq explanations.');
+    }
 
-    QuestionExplanation? explanation = await _db.getQuestionExplanation(
-      ownerId: userId,
-      questionId: questionId,
+    final question = state.firstWhere(
+      (q) => q.id == questionId,
+      orElse: () => throw const AppException('Question not found.'),
     );
 
-    if (explanation == null && AppwriteConfig.hasBackendApi) {
-      try {
-        explanation = await _backend.requestExplanation(questionId);
-      } catch (_) {
-        explanation = null;
+    if (!forceRegenerate) {
+      if (question.explanation != null && question.explanation!.isSaved) {
+        return question.explanation!;
+      }
+      final cached = await _db.getQuestionExplanation(
+        ownerId: userId,
+        questionId: questionId,
+      );
+      if (cached != null) {
+        state = [
+          for (final q in state)
+            if (q.id == questionId) q.copyWith(explanation: cached) else q,
+        ];
+        return cached;
       }
     }
 
-    if (explanation == null) return;
+    if (AppwriteConfig.hasBackendApi) {
+      final fromBackend = await _backend.requestExplanation(questionId);
+      if (fromBackend != null) {
+        return fromBackend.copyWith(isSaved: false);
+      }
+    }
+
+    return _functions.generateExplanation(question);
+  }
+
+  /// Explicitly saves a fetched Groq explanation to Appwrite `question_explanations`
+  /// so future attempts load it without calling Groq again.
+  Future<QuestionExplanation> saveGroqExplanation({
+    required String questionId,
+    required QuestionExplanation explanation,
+  }) async {
+    final userId = ref.read(authProvider).user?.userId;
+    if (userId == null || userId.isEmpty) {
+      throw const AppException('Sign in to save explanations.');
+    }
+
+    final saved = await _db.saveQuestionExplanation(
+      ownerId: userId,
+      questionId: questionId,
+      explanation: explanation,
+    );
+
     state = [
       for (final q in state)
-        if (q.id == questionId) q.copyWith(explanation: explanation) else q,
+        if (q.id == questionId) q.copyWith(explanation: saved) else q,
     ];
+    return saved;
   }
 }
 

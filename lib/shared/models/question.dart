@@ -138,6 +138,7 @@ class QuestionExplanation {
     this.model = 'llama-3.3-70b-versatile',
     this.promptVersion = 'v1',
     this.isAvailable = true,
+    this.isSaved = true,
   });
 
   final String simpleExplanation;
@@ -151,8 +152,29 @@ class QuestionExplanation {
   final String model;
   final String promptVersion;
   final bool isAvailable;
+  final bool isSaved;
 
-  factory QuestionExplanation.fromMap(Map<String, dynamic> map) {
+  QuestionExplanation copyWith({bool? isSaved}) {
+    return QuestionExplanation(
+      simpleExplanation: simpleExplanation,
+      stepByStepSolution: stepByStepSolution,
+      formulasUsed: formulasUsed,
+      whyOtherOptionsAreWrong: whyOtherOptionsAreWrong,
+      memoryTip: memoryTip,
+      commonMistake: commonMistake,
+      relatedConcepts: relatedConcepts,
+      provider: provider,
+      model: model,
+      promptVersion: promptVersion,
+      isAvailable: isAvailable,
+      isSaved: isSaved ?? this.isSaved,
+    );
+  }
+
+  factory QuestionExplanation.fromMap(
+    Map<String, dynamic> map, {
+    bool isSaved = true,
+  }) {
     final status = (map['generationStatus'] ?? 'completed').toString();
     return QuestionExplanation(
       simpleExplanation: (map['simpleExplanation'] ?? '').toString(),
@@ -166,6 +188,7 @@ class QuestionExplanation {
       model: (map['model'] ?? 'llama-3.3-70b-versatile').toString(),
       promptVersion: (map['promptVersion'] ?? 'v1').toString(),
       isAvailable: status == 'completed',
+      isSaved: isSaved,
     );
   }
 

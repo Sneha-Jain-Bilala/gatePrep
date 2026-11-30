@@ -54,7 +54,7 @@ class PerformanceScreen extends ConsumerWidget {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
                     onTap: () =>
-                        context.go('/practice?subject=${stat.subject.id}'),
+                        context.go('/practice/subject/${stat.subject.id}'),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -150,7 +150,7 @@ class PerformanceScreen extends ConsumerWidget {
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.accentPurple,
                   ),
-                  onPressed: () => context.go('/practice?filter=incorrect'),
+                  onPressed: () => context.go('/practice/incorrect'),
                   icon: const Icon(Icons.track_changes_rounded, size: 18),
                   label: const Text('Practice Weak & Incorrect Topics'),
                 ),
@@ -228,9 +228,11 @@ class PerformanceScreen extends ConsumerWidget {
               rightFlex: 5,
             ),
             const SizedBox(height: 22),
-            const SectionHeader(
+            SectionHeader(
               title: 'Attempt History',
               subtitle: 'Tap any attempt to review the question & explanation',
+              actionLabel: 'View All',
+              onAction: () => context.push('/performance/history'),
             ),
             const SizedBox(height: 10),
             if (validAttempts.isEmpty)
@@ -315,6 +317,47 @@ class PerformanceScreen extends ConsumerWidget {
     if (accuracy >= 75) return 'Strong';
     if (accuracy >= 55) return 'Moderate';
     return 'Weak';
+  }
+}
+
+/// Dedicated route `/performance/history` displaying full attempt history.
+class AttemptHistoryScreen extends ConsumerWidget {
+  const AttemptHistoryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final attempts = ref.watch(attemptsProvider);
+    final questions = ref.watch(questionsProvider);
+    final questionMap = <String, Question>{for (final q in questions) q.id: q};
+    final validAttempts =
+        attempts.where((a) => questionMap.containsKey(a.questionId)).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: Text('Attempt History (${validAttempts.length})')),
+      body: ResponsiveCenter(
+        child: validAttempts.isEmpty
+            ? const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('No attempts recorded yet.'),
+                ),
+              )
+            : ListView.separated(
+                padding: ResponsiveLayout.pagePadding(context),
+                itemCount: validAttempts.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  final attempt = validAttempts[index];
+                  return _AttemptHistoryTile(
+                    attempt: attempt,
+                    question: questionMap[attempt.questionId]!,
+                    onTap: () =>
+                        context.push('/question/${attempt.questionId}'),
+                  );
+                },
+              ),
+      ),
+    );
   }
 }
 

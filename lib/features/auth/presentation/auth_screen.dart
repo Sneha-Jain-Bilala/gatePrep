@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../app/theme/app_theme.dart';
 import '../../../core/config/appwrite_config.dart';
@@ -12,7 +13,12 @@ import '../data/auth_provider.dart';
 /// Auth screen built with the ui-ux-pro-max Hero + Features + CTA pattern
 /// and light-only Swiss Minimalist styling.
 class AuthScreen extends ConsumerStatefulWidget {
-  const AuthScreen({super.key});
+  const AuthScreen({
+    super.key,
+    this.initialRegisterMode = false,
+  });
+
+  final bool initialRegisterMode;
 
   @override
   ConsumerState<AuthScreen> createState() => _AuthScreenState();
@@ -24,9 +30,23 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
 
-  bool _isRegisterMode = false;
+  late bool _isRegisterMode;
   bool _obscurePassword = true;
   String _selectedBranch = GateTaxonomy.supportedBranches.first;
+
+  @override
+  void initState() {
+    super.initState();
+    _isRegisterMode = widget.initialRegisterMode;
+  }
+
+  @override
+  void didUpdateWidget(covariant AuthScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialRegisterMode != widget.initialRegisterMode) {
+      _isRegisterMode = widget.initialRegisterMode;
+    }
+  }
 
   @override
   void dispose() {
@@ -52,75 +72,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
         password: _passwordController.text,
       );
     }
-  }
-
-  void _showForgotPasswordSheet() {
-    final resetEmailController = TextEditingController(
-      text: _emailController.text.trim(),
-    );
-    ResponsiveLayout.showAdaptiveSheetOrDialog<void>(
-      context: context,
-      maxDialogWidth: 440,
-      builder: (sheetContext) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            16,
-            24,
-            MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Reset Password',
-                style: Theme.of(sheetContext).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Enter your registered email to receive an Appwrite password recovery link.',
-                style: Theme.of(sheetContext).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: resetEmailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: 'Email Address',
-                  prefixIcon: Icon(Icons.mail_outline_rounded),
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () async {
-                  final targetEmail = resetEmailController.text.trim();
-                  final messenger = ScaffoldMessenger.of(context);
-                  Navigator.of(sheetContext).pop();
-                  try {
-                    await ref
-                        .read(authProvider.notifier)
-                        .sendPasswordRecovery(targetEmail);
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Recovery instructions sent to $targetEmail.',
-                        ),
-                      ),
-                    );
-                  } on AppException catch (e) {
-                    messenger.showSnackBar(
-                      SnackBar(content: Text(e.message)),
-                    );
-                  }
-                },
-                child: const Text('Send Recovery Link'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 
   @override
@@ -381,7 +332,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
-                      onPressed: _showForgotPasswordSheet,
+                      onPressed: () => context.push(
+                        '/auth/forgot-password?email=${Uri.encodeComponent(_emailController.text.trim())}',
+                      ),
                       child: const Text('Forgot password?'),
                     ),
                   ),
@@ -445,6 +398,105 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Dedicated Password Recovery route (`/auth/forgot-password`).
+class ForgotPasswordScreen extends ConsumerStatefulWidget {
+  const ForgotPasswordScreen({super.key, this.initialEmail = ''});
+
+  final String initialEmail;
+
+  @override
+  ConsumerState<ForgotPasswordScreen> createState() =>
+      _ForgotPasswordScreenState();
+}
+
+class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
+  late final TextEditingController _emailController;
+  bool _isSending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailController = TextEditingController(text: widget.initialEmail);
+  }
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final targetEmail = _emailController.text.trim();
+    setState(() => _isSending = true);
+    try {
+      await ref.read(authProvider.notifier).sendPasswordRecovery(targetEmail);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Recovery instructions sent to $targetEmail.')),
+      );
+      context.pop();
+    } on AppException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Reset Password')),
+      body: ResponsiveCenter(
+        maxWidth: 480,
+        child: ListView(
+          padding: ResponsiveLayout.pagePadding(context),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Appwrite Password Recovery',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Enter your registered email to receive an Appwrite password recovery link.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _emailController,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        labelText: 'Email Address',
+                        prefixIcon: Icon(Icons.mail_outline_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: _isSending ? null : _send,
+                      child: Text(
+                        _isSending ? 'Sending...' : 'Send Recovery Link',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -5,6 +5,7 @@ import 'package:appwrite/appwrite.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../appwrite/database_service.dart';
+import '../../../appwrite/functions_service.dart';
 import '../../../appwrite/storage_service.dart';
 import '../../../core/config/appwrite_config.dart';
 import '../../../core/errors/app_exception.dart';
@@ -36,6 +37,7 @@ class PapersNotifier extends Notifier<List<UploadedPaper>> {
 
   DatabaseService get _db => ref.read(databaseServiceProvider);
   StorageService get _storage => ref.read(storageServiceProvider);
+  FunctionsService get _functions => ref.read(functionsServiceProvider);
   BackendApiService get _backend => ref.read(backendApiServiceProvider);
 
   Future<void> refresh() async {
@@ -118,9 +120,7 @@ class PapersNotifier extends Notifier<List<UploadedPaper>> {
       answerKeyPdfName: answerKeyPdfName,
       status: PaperProcessingStatus.uploaded,
       progress: 15,
-      statusMessage: AppwriteConfig.hasBackendApi
-          ? 'Uploaded to Appwrite Storage · Enqueuing backend job'
-          : 'Uploaded to Appwrite Storage · Waiting for backend worker',
+      statusMessage: 'Uploaded to Appwrite Storage · Enqueuing Appwrite Function',
       totalQuestions: 0,
       uploadedAt: now,
       updatedAt: now,
@@ -134,34 +134,32 @@ class PapersNotifier extends Notifier<List<UploadedPaper>> {
       paperId: createdPaper.id,
     );
 
-    if (AppwriteConfig.hasBackendApi) {
-      try {
-        final backendJobId = await _backend.enqueuePaperProcessing(
+    try {
+      String? remoteJobId;
+      if (AppwriteConfig.hasBackendApi) {
+        remoteJobId = await _backend.enqueuePaperProcessing(
           paperId: createdPaper.id,
           questionPdfFileId: questionFileId,
           answerKeyPdfFileId: answerKeyFileId,
         );
-        final updated = await _db.updatePaper(createdPaper.id, {
-          'processingStatus': PaperProcessingStatus.queued.apiValue,
-          'processingJobId': backendJobId ?? jobId,
-          'progress': 20,
-          'statusMessage': 'Queued for PDF extraction & Groq classification',
-        });
-        _replacePaper(updated);
-      } catch (e) {
-        final failed = await _db.updatePaper(createdPaper.id, {
-          'processingStatus': PaperProcessingStatus.failed.apiValue,
-          'processingJobId': jobId,
-          'errorMessage': e.toString(),
-          'statusMessage': 'Failed to enqueue processing job',
-        });
-        _replacePaper(failed);
+      } else {
+        remoteJobId = await _functions.enqueuePaperProcessing(createdPaper.id);
       }
-    } else {
       final updated = await _db.updatePaper(createdPaper.id, {
-        'processingJobId': jobId,
+        'processingStatus': PaperProcessingStatus.queued.apiValue,
+        'processingJobId': remoteJobId ?? jobId,
+        'progress': 20,
+        'statusMessage': 'Queued for PDF extraction & Groq classification',
       });
       _replacePaper(updated);
+    } catch (e) {
+      final failed = await _db.updatePaper(createdPaper.id, {
+        'processingStatus': PaperProcessingStatus.failed.apiValue,
+        'processingJobId': jobId,
+        'errorMessage': e.toString(),
+        'statusMessage': 'Failed to enqueue processing job',
+      });
+      _replacePaper(failed);
     }
   }
 
@@ -173,7 +171,7 @@ class PapersNotifier extends Notifier<List<UploadedPaper>> {
     final updated = await _db.updatePaper(paperId, {
       'processingStatus': PaperProcessingStatus.queued.apiValue,
       'progress': 10,
-      'statusMessage': 'Retry requested · Queued for backend processing',
+      'statusMessage': 'Retry requested · Queued for Appwrite Function processing',
       'errorMessage': null,
     });
     _replacePaper(updated);
@@ -189,6 +187,8 @@ class PapersNotifier extends Notifier<List<UploadedPaper>> {
           answerKeyPdfFileId: current.answerKeyPdfFileId,
         );
       }
+    } else {
+      await _functions.enqueuePaperProcessing(current.id);
     }
   }
 

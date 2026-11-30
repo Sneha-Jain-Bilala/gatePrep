@@ -181,8 +181,9 @@ class PaperDetailScreen extends ConsumerWidget {
                                 : PillTone.warning,
                           ),
                           TextButton(
-                            onPressed: () =>
-                                _openEditReviewSheet(context, ref, q),
+                            onPressed: () => context.push(
+                              '/papers/${paper.id}/review/${q.id}',
+                            ),
                             child: const Text('Fix Tags'),
                           ),
                           FilledButton(
@@ -247,214 +248,230 @@ class PaperDetailScreen extends ConsumerWidget {
       ),
     );
   }
+}
 
-  void _openEditReviewSheet(
-    BuildContext context,
-    WidgetRef ref,
-    Question question,
-  ) {
-    var selectedSubjectId = question.subjectId;
-    var selectedTopic = question.topic;
-    var selectedSubtopic = question.subtopic;
-    var selectedMarks = question.marks;
-    var selectedType = question.questionType;
-    var selectedVerification = question.verificationStatus;
+/// Dedicated route `/papers/:paperId/review/:questionId` for reviewing and
+/// correcting extracted question classification and answer verification.
+class QuestionReviewScreen extends ConsumerStatefulWidget {
+  const QuestionReviewScreen({
+    super.key,
+    required this.paperId,
+    required this.questionId,
+  });
 
-    ResponsiveLayout.showAdaptiveSheetOrDialog<void>(
-      context: context,
-      builder: (sheetContext) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final subject = GateTaxonomy.byId(selectedSubjectId);
-            final topicKeys = subject.topics.keys.toList();
-            if (!topicKeys.contains(selectedTopic)) {
-              selectedTopic = topicKeys.first;
-            }
-            final subtopics = subject.topics[selectedTopic] ?? ['General'];
-            if (!subtopics.contains(selectedSubtopic)) {
-              selectedSubtopic = subtopics.first;
-            }
+  final String paperId;
+  final String questionId;
 
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                24,
-                16,
-                24,
-                MediaQuery.viewInsetsOf(context).bottom + 24,
+  @override
+  ConsumerState<QuestionReviewScreen> createState() =>
+      _QuestionReviewScreenState();
+}
+
+class _QuestionReviewScreenState extends ConsumerState<QuestionReviewScreen> {
+  String? _subjectId;
+  String? _topic;
+  String? _subtopic;
+  int? _marks;
+  QuestionType? _type;
+  VerificationStatus? _verification;
+  bool _isSaving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final questions = ref.watch(questionsProvider);
+    final idx = questions.indexWhere((q) => q.id == widget.questionId);
+    if (idx == -1) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Review Question')),
+        body: const Center(child: Text('Question not found.')),
+      );
+    }
+    final question = questions[idx];
+    final selectedSubjectId = _subjectId ?? question.subjectId;
+    final subject = GateTaxonomy.byId(selectedSubjectId);
+    final topicKeys = subject.topics.keys.toList();
+    var selectedTopic = _topic ?? question.topic;
+    if (!topicKeys.contains(selectedTopic)) {
+      selectedTopic = topicKeys.first;
+    }
+    final subtopics = subject.topics[selectedTopic] ?? ['General'];
+    var selectedSubtopic = _subtopic ?? question.subtopic;
+    if (!subtopics.contains(selectedSubtopic)) {
+      selectedSubtopic = subtopics.first;
+    }
+    final selectedMarks = _marks ?? question.marks;
+    final selectedType = _type ?? question.questionType;
+    final selectedVerification = _verification ?? question.verificationStatus;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Review Q.${question.questionNumber}'),
+      ),
+      body: ResponsiveCenter(
+        maxWidth: 680,
+        child: ListView(
+          padding: ResponsiveLayout.pagePadding(context),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  question.questionText,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
               ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Review & Correct Q.${question.questionNumber}',
-                      style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: selectedSubjectId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Subject'),
+              items: GateTaxonomy.cseSubjects
+                  .map(
+                    (s) => DropdownMenuItem(
+                      value: s.id,
+                      child: Text(s.name, overflow: TextOverflow.ellipsis),
                     ),
-                    const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedSubjectId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Subject'),
-                      items: GateTaxonomy.cseSubjects
-                          .map(
-                            (s) => DropdownMenuItem(
-                              value: s.id,
-                              child: Text(
-                                s.name,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setModalState(() => selectedSubjectId = val);
-                        }
-                      },
+                  )
+                  .toList(),
+              onChanged: (val) {
+                if (val != null) setState(() => _subjectId = val);
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: selectedTopic,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Topic'),
+              items: topicKeys
+                  .map(
+                    (t) => DropdownMenuItem(
+                      value: t,
+                      child: Text(t, overflow: TextOverflow.ellipsis),
                     ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedTopic,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Topic'),
-                      items: topicKeys
-                          .map(
-                            (t) => DropdownMenuItem(
-                              value: t,
-                              child: Text(t, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setModalState(() => selectedTopic = val);
-                        }
-                      },
+                  )
+                  .toList(),
+              onChanged: (val) {
+                if (val != null) setState(() => _topic = val);
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: selectedSubtopic,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Subtopic'),
+              items: subtopics
+                  .map(
+                    (st) => DropdownMenuItem(
+                      value: st,
+                      child: Text(st, overflow: TextOverflow.ellipsis),
                     ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedSubtopic,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Subtopic'),
-                      items: subtopics
-                          .map(
-                            (st) => DropdownMenuItem(
-                              value: st,
-                              child: Text(st, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setModalState(() => selectedSubtopic = val);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<int>(
-                            initialValue: selectedMarks,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Marks'),
-                            items: const [
-                              DropdownMenuItem(value: 1, child: Text('1 Mark')),
-                              DropdownMenuItem(value: 2, child: Text('2 Marks')),
-                            ],
-                            onChanged: (val) {
-                              if (val != null) {
-                                setModalState(() => selectedMarks = val);
-                              }
-                            },
+                  )
+                  .toList(),
+              onChanged: (val) {
+                if (val != null) setState(() => _subtopic = val);
+              },
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: selectedMarks,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Marks'),
+                    items: const [
+                      DropdownMenuItem(value: 1, child: Text('1 Mark')),
+                      DropdownMenuItem(value: 2, child: Text('2 Marks')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _marks = val);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: DropdownButtonFormField<QuestionType>(
+                    initialValue: selectedType,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Type'),
+                    items: QuestionType.values
+                        .map(
+                          (t) => DropdownMenuItem(
+                            value: t,
+                            child: Text(t.label),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<QuestionType>(
-                            initialValue: selectedType,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Type'),
-                            items: QuestionType.values
-                                .map(
-                                  (t) => DropdownMenuItem(
-                                    value: t,
-                                    child: Text(t.label),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (val) {
-                              if (val != null) {
-                                setModalState(() => selectedType = val);
-                              }
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<VerificationStatus>(
-                      initialValue: selectedVerification,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Answer Verification Status',
+                        )
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) setState(() => _type = val);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<VerificationStatus>(
+              initialValue: selectedVerification,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Answer Verification Status',
+              ),
+              items: VerificationStatus.values
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v,
+                      child: Text(
+                        v.badgeLabel,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      items: VerificationStatus.values
-                          .map(
-                            (v) => DropdownMenuItem(
-                              value: v,
-                              child: Text(
-                                v.badgeLabel,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setModalState(() => selectedVerification = val);
-                        }
-                      },
                     ),
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      onPressed: () async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        final navigator = Navigator.of(sheetContext);
-                        try {
-                          await ref
-                              .read(questionsProvider.notifier)
-                              .updateQuestionReview(
-                                questionId: question.id,
-                                subjectId: selectedSubjectId,
-                                topic: selectedTopic,
-                                subtopic: selectedSubtopic,
-                                marks: selectedMarks,
-                                questionType: selectedType,
-                                verificationStatus: selectedVerification,
-                              );
-                          navigator.pop();
-                          messenger.showSnackBar(
-                            const SnackBar(
-                              content: Text('Question classification updated'),
-                            ),
-                          );
-                        } catch (e) {
+                  )
+                  .toList(),
+              onChanged: (val) {
+                if (val != null) setState(() => _verification = val);
+              },
+            ),
+            const SizedBox(height: 18),
+            FilledButton(
+              onPressed: _isSaving
+                  ? null
+                  : () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      setState(() => _isSaving = true);
+                      try {
+                        await ref
+                            .read(questionsProvider.notifier)
+                            .updateQuestionReview(
+                              questionId: question.id,
+                              subjectId: selectedSubjectId,
+                              topic: selectedTopic,
+                              subtopic: selectedSubtopic,
+                              marks: selectedMarks,
+                              questionType: selectedType,
+                              verificationStatus: selectedVerification,
+                            );
+                        if (!context.mounted) return;
+                        messenger.showSnackBar(
+                          const SnackBar(
+                            content: Text('Question classification updated'),
+                          ),
+                        );
+                        context.pop();
+                      } catch (e) {
+                        if (mounted) {
+                          setState(() => _isSaving = false);
                           messenger.showSnackBar(
                             SnackBar(content: Text(e.toString())),
                           );
                         }
-                      },
-                      child: const Text('Save Corrections'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+                      }
+                    },
+              child: Text(_isSaving ? 'Saving...' : 'Save Corrections'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

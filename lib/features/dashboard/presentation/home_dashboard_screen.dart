@@ -284,7 +284,7 @@ class HomeDashboardScreen extends ConsumerWidget {
                       const SizedBox(width: 8),
                       OutlinedButton(
                         onPressed: () =>
-                            context.go('/practice?subject=${topic.subjectId}'),
+                            context.go('/practice/subject/${topic.subjectId}'),
                         child: const Text('Practice'),
                       ),
                     ],
@@ -425,19 +425,19 @@ class HomeDashboardScreen extends ConsumerWidget {
                   icon: Icons.bookmark_rounded,
                   title: 'Bookmarked',
                   subtitle: '${bookmarks.length} saved',
-                  onTap: () => context.go('/practice?filter=bookmarked'),
+                  onTap: () => context.go('/practice/bookmarks'),
                 ),
                 _QuickShortcutTile(
                   icon: Icons.close_rounded,
                   title: 'Incorrect Qs',
                   subtitle: '${summary.incorrectCount} to revise',
-                  onTap: () => context.go('/practice?filter=incorrect'),
+                  onTap: () => context.go('/practice/incorrect'),
                 ),
                 _QuickShortcutTile(
                   icon: Icons.upload_file_rounded,
                   title: 'Upload Paper',
                   subtitle: 'PDF + Key',
-                  onTap: () => context.go('/papers'),
+                  onTap: () => context.push('/papers/upload'),
                 ),
               ],
             ),

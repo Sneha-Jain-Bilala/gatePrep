@@ -148,7 +148,7 @@ def main(context: Any) -> Any:
     except Exception:
         return _json_response(context, 400, {"error": "Invalid JSON request body."})
 
-    groq_api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    groq_api_key = os.environ.get("GROQ_API_KEYc", "").strip()
     if not groq_api_key:
         return _json_response(
             context,

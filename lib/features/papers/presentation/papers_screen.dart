@@ -25,41 +25,8 @@ class PapersScreen extends ConsumerStatefulWidget {
 class _PapersScreenState extends ConsumerState<PapersScreen> {
   _PaperFilter _filter = _PaperFilter.all;
 
-  void _openUploadSheet() {
-    ResponsiveLayout.showAdaptiveSheetOrDialog<void>(
-      context: context,
-      builder: (context) => _UploadPaperSheet(
-        onSubmit: ({
-          required examName,
-          required branch,
-          required int year,
-          required session,
-          required questionPdfName,
-          required questionPdfSizeMb,
-          Uint8List? questionPdfBytes,
-          String? questionPdfPath,
-          String? answerKeyPdfName,
-          Uint8List? answerKeyPdfBytes,
-          String? answerKeyPdfPath,
-          void Function(double progress)? onProgress,
-        }) {
-          return ref.read(papersProvider.notifier).uploadPaper(
-                examName: examName,
-                branch: branch,
-                year: year,
-                session: session,
-                questionPdfName: questionPdfName,
-                questionPdfSizeMb: questionPdfSizeMb,
-                questionPdfBytes: questionPdfBytes,
-                questionPdfPath: questionPdfPath,
-                answerKeyPdfName: answerKeyPdfName,
-                answerKeyPdfBytes: answerKeyPdfBytes,
-                answerKeyPdfPath: answerKeyPdfPath,
-                onProgress: onProgress,
-              );
-        },
-      ),
-    );
+  void _openUploadRoute() {
+    context.push('/papers/upload');
   }
 
   Future<void> _retryJob(UploadedPaper paper) async {
@@ -143,7 +110,7 @@ class _PapersScreenState extends ConsumerState<PapersScreen> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(
-              onPressed: _openUploadSheet,
+              onPressed: _openUploadRoute,
               icon: const Icon(Icons.upload_file_rounded, size: 18),
               label: const Text('Upload PDF'),
               style: FilledButton.styleFrom(
@@ -511,6 +478,53 @@ class _PaperCard extends StatelessWidget {
       default:
         return (PillTone.info, Icons.sync_rounded);
     }
+  }
+}
+
+/// Dedicated route `/papers/upload` for uploading a GATE PYQ PDF and optional
+/// official answer key to Appwrite Storage.
+class UploadPaperScreen extends ConsumerWidget {
+  const UploadPaperScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Upload GATE Paper')),
+      body: ResponsiveCenter(
+        maxWidth: 680,
+        child: _UploadPaperSheet(
+          onSubmit: ({
+            required examName,
+            required branch,
+            required int year,
+            required session,
+            required questionPdfName,
+            required questionPdfSizeMb,
+            Uint8List? questionPdfBytes,
+            String? questionPdfPath,
+            String? answerKeyPdfName,
+            Uint8List? answerKeyPdfBytes,
+            String? answerKeyPdfPath,
+            void Function(double progress)? onProgress,
+          }) {
+            return ref.read(papersProvider.notifier).uploadPaper(
+                  examName: examName,
+                  branch: branch,
+                  year: year,
+                  session: session,
+                  questionPdfName: questionPdfName,
+                  questionPdfSizeMb: questionPdfSizeMb,
+                  questionPdfBytes: questionPdfBytes,
+                  questionPdfPath: questionPdfPath,
+                  answerKeyPdfName: answerKeyPdfName,
+                  answerKeyPdfBytes: answerKeyPdfBytes,
+                  answerKeyPdfPath: answerKeyPdfPath,
+                  onProgress: onProgress,
+                );
+          },
+        ),
+      ),
+    );
   }
 }
 
